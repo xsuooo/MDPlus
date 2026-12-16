@@ -1,0 +1,10 @@
+{
+  "name": "mdplus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MDPlus native Windows Markdown editor runtime formula dependencies",
+  "dependencies": {
+    "katex": "0.18.2",
+    "mathjax-full": "3.2.2"
+  }
+}

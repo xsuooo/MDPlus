@@ -1,0 +1,15 @@
+{
+  "name": "mdplus-source-tools",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build-time GFM/math image reference parser bundler for MDPlus",
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "micromark": "4.0.2",
+    "micromark-extension-gfm": "3.0.0",
+    "micromark-extension-math": "3.1.0",
+    "micromark-util-decode-string": "2.0.1",
+    "micromark-util-normalize-identifier": "2.0.1",
+    "micromark-util-types": "2.0.2"
+  }
+}

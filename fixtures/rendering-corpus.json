@@ -1,0 +1,263 @@
+{
+  "baseline": {
+    "mermaid": "11.16.1",
+    "katex": "0.18.2",
+    "scope": "Representative syntax and actual Qt painting; not a browser pixel-equivalence claim."
+  },
+  "diagrams": [
+    {
+      "id": "flowchart",
+      "source": "flowchart LR\n A[中文起点] -->|编辑| B{保存?}\n B -->|成功| C[English endpoint]\n B -->|失败| A"
+    },
+    {
+      "id": "flowchart-html",
+      "source": "flowchart TD\n A[\"第一行<br/>第二行\"] --> B[\"<b>加粗</b>与<i>斜体</i>\"]"
+    },
+    {
+      "id": "flowchart-style",
+      "source": "flowchart LR\n A[正文]:::highlight --> B[完成]\n classDef highlight fill:#ffeeaa,stroke:#bb6600,color:#223344\n linkStyle 0 stroke:#338844,stroke-width:3px"
+    },
+    {
+      "id": "flowchart-frontmatter",
+      "source": "---\ntitle: 中文标题\nconfig:\n  theme: dark\n---\nflowchart LR\n A[起点] --> B[终点]"
+    },
+    {
+      "id": "flowchart-subgraph",
+      "source": "flowchart TD\n subgraph one[原生编辑]\n A[写作] --> B[保存]\n end\n B --> C[导出]"
+    },
+    {
+      "id": "sequence",
+      "source": "sequenceDiagram\n participant A as 中文用户\n participant B as 编辑器\n A->>+B: 打开文稿\n alt 已修改\n B-->>A: 保存提示\n else 未修改\n B-->>A: 正常打开\n end\n B-->>-A: 完成"
+    },
+    {
+      "id": "class",
+      "source": "classDiagram\n Animal <|-- Duck\n class Animal {\n +String name\n +eat() void\n }\n class Duck {\n +swim() void\n }"
+    },
+    {
+      "id": "state",
+      "source": "stateDiagram-v2\n [*] --> Idle\n Idle --> Editing: 输入\n Editing --> Saved: 保存\n Saved --> [*]"
+    },
+    {
+      "id": "er",
+      "source": "erDiagram\n DOCUMENT ||--o{ IMAGE : contains\n DOCUMENT {\n string title\n string markdown\n }\n IMAGE {\n string path\n }"
+    },
+    {
+      "id": "gantt",
+      "source": "gantt\n title 迁移计划\n dateFormat YYYY-MM-DD\n section 开发\n 原生编辑 :a1, 2026-12-08, 3d\n 验证交付 :after a1, 2d"
+    },
+    {
+      "id": "pie",
+      "source": "pie showData\n title 文稿类型\n \"正文\" : 60\n \"公式\" : 25\n \"图表\" : 15"
+    },
+    {
+      "id": "journey",
+      "source": "journey\n title 写作过程\n section 编辑\n 打开文稿: 5: 用户\n 写作: 4: 用户\n section 交付\n 导出: 5: 用户"
+    },
+    {
+      "id": "gitgraph",
+      "source": "gitGraph\n commit id: \"start\"\n branch native\n checkout native\n commit id: \"editor\"\n checkout main\n merge native"
+    },
+    {
+      "id": "mindmap",
+      "source": "mindmap\n root((原生编辑))\n  正文\n   中文\n   格式\n  导出\n   HTML\n   PDF"
+    },
+    {
+      "id": "timeline",
+      "source": "timeline\n title 迁移进度\n 2026 : 原型 : Rust 核心\n 2027 : 验证"
+    },
+    {
+      "id": "quadrant",
+      "source": "quadrantChart\n title 功能评估\n x-axis Low --> High\n y-axis Low --> High\n quadrant-1 重要\n quadrant-2 稍后\n quadrant-3 保留\n quadrant-4 验证\n Editor: [0.7, 0.8]\n Export: [0.4, 0.6]"
+    },
+    {
+      "id": "requirement",
+      "source": "requirementDiagram\n requirement native_editor {\n id: 1\n text: Keep all features\n risk: high\n verifymethod: test\n }\n element qt {\n type: application\n }\n qt - satisfies -> native_editor"
+    },
+    {
+      "id": "sankey",
+      "source": "sankey-beta\nSource,Editor,10\nSource,Export,5\nEditor,Saved,10\nExport,HTML,5"
+    },
+    {
+      "id": "xychart",
+      "source": "xychart-beta\n title \"Memory comparison\"\n x-axis [A, B, C]\n y-axis \"MiB\" 0 --> 200\n bar [100, 120, 90]\n line [110, 130, 95]"
+    },
+    {
+      "id": "block",
+      "source": "block-beta\n columns 3\n A[\"编辑\"] B[\"保存\"] C[\"导出\"]\n A --> B\n B --> C"
+    },
+    {
+      "id": "packet",
+      "source": "packet-beta\n 0-7: \"Header\"\n 8-15: \"Type\"\n 16-31: \"Content\""
+    },
+    {
+      "id": "architecture",
+      "source": "architecture-beta\n group api(cloud)[API]\n service db(database)[Database] in api\n service server(server)[Server] in api\n db:L -- R:server"
+    },
+    {
+      "id": "kanban",
+      "source": "kanban\n todo[待办]\n  a[编辑器]\n done[完成]\n  b[Rust 核心]"
+    },
+    {
+      "id": "c4",
+      "source": "C4Context\n title 文稿系统\n Person(user, \"用户\", \"写作\")\n System(editor, \"MDPlus\", \"原生编辑\")\n Rel(user, editor, \"使用\")"
+    },
+    {
+      "id": "radar",
+      "source": "radar-beta\n title Skills\n axis e[\"Edit\"], s[\"Save\"], p[\"Print\"]\n curve a[\"Native\"]{8, 9, 7}\n max 10"
+    },
+    {
+      "id": "treemap",
+      "source": "treemap-beta\n \"Documents\"\n  \"Markdown\": 30\n  \"Images\": 20"
+    },
+    {
+      "id": "ishikawa",
+      "source": "ishikawa-beta\n  Delay\n  Process\n    Slow review\n  Equipment\n    Old machine"
+    },
+    {
+      "id": "venn",
+      "source": "venn-beta\n  set A[\"Alpha\"]:20\n  set B[\"Beta\"]:12\n  union A,B[\"AB\"]:3"
+    },
+    {
+      "id": "treeview",
+      "source": "treeView-beta\n  \"src/\"\n    \"index.js\"\n  \"package.json\""
+    },
+    {
+      "id": "swimlane",
+      "source": "swimlane-beta LR\n  subgraph Sales\n    A[Request]\n  end\n  subgraph Support\n    B[Answer]\n  end\n  A --> B"
+    },
+    {
+      "id": "cynefin",
+      "source": "cynefin-beta\n  complex\n  \"Experiment\"\n  clear\n  \"Repeat\""
+    },
+    {
+      "id": "railroad",
+      "source": "railroad-beta\n  greeting = terminal(\"hello\");"
+    },
+    {
+      "id": "eventmodeling",
+      "source": "eventmodeling\n entity Checkout\n entity Order\n tf 1 ui Checkout\n tf 2 cmd Order ->> 1\n tf 3 evt Order ->> 2"
+    },
+    {
+      "id": "wardley",
+      "source": "wardley-beta\n title Document editor\n component User [0.9, 0.1]\n component Editor [0.7, 0.5]\n User -> Editor"
+    },
+    {
+      "id": "railroad-ebnf",
+      "source": "railroad-ebnf-beta\n greeting = \"hello\";"
+    },
+    {
+      "id": "railroad-abnf",
+      "source": "railroad-abnf-beta\n greeting = \"hello\";"
+    },
+    {
+      "id": "railroad-peg",
+      "source": "railroad-peg-beta\n greeting <- \"hello\";"
+    },
+    {
+      "id": "formula-label",
+      "source": "flowchart LR\n A[\"$$x^2 + y^2$$\"] --> B[\"$$\\\\frac{a}{b}$$\"]"
+    }
+  ],
+  "formulae": [
+    {
+      "id": "euler",
+      "source": "e^{i\\pi}+1=0",
+      "display": false
+    },
+    {
+      "id": "fraction-root",
+      "source": "\\frac{1}{2}+\\sqrt{x^2+1}",
+      "display": true
+    },
+    {
+      "id": "integral",
+      "source": "\\int_{-\\infty}^{\\infty}e^{-x^2}\\,dx=\\sqrt{\\pi}",
+      "display": true
+    },
+    {
+      "id": "aligned",
+      "source": "\\begin{aligned}a&=b+c\\\\d&=e\\end{aligned}",
+      "display": true
+    },
+    {
+      "id": "matrix",
+      "source": "\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}",
+      "display": true
+    },
+    {
+      "id": "cases",
+      "source": "f(x)=\\begin{cases}x^2&x\\ge 0\\\\-x&x<0\\end{cases}",
+      "display": true
+    },
+    {
+      "id": "chinese-text",
+      "source": "\\text{中文说明}\\quad x=1",
+      "display": false
+    },
+    {
+      "id": "sum-limit",
+      "source": "\\sum_{k=1}^{n}k=\\frac{n(n+1)}{2}",
+      "display": true
+    },
+    {
+      "id": "accents",
+      "source": "\\hat{x}+\\vec{v}+\\overline{AB}+\\underbrace{x+y}_{z}",
+      "display": true
+    },
+    {
+      "id": "color-box",
+      "source": "\\color{red}{x}+\\boxed{y}",
+      "display": false
+    },
+    {
+      "id": "cancel",
+      "source": "\\cancel{x}+\\bcancel{y}+\\xcancel{z}",
+      "display": true
+    },
+    {
+      "id": "chemistry",
+      "source": "\\ce{H2O + CO2 -> H2CO3}",
+      "display": true
+    },
+    {
+      "id": "unicode",
+      "source": "α+β=γ",
+      "display": false
+    },
+    {
+      "id": "operator",
+      "source": "\\operatorname{argmax}_{x\\in X} f(x)",
+      "display": true
+    },
+    {
+      "id": "tag",
+      "source": "E=mc^2\\tag{1}",
+      "display": true
+    },
+    {
+      "id": "array-lines",
+      "source": "\\begin{array}{c|c}a&b\\\\\\hline c&d\\end{array}",
+      "display": true
+    },
+    {
+      "id": "lap",
+      "source": "\\mathclap{a+b+c}+\\smash{\\frac{a}{b}}",
+      "display": true
+    },
+    {
+      "id": "raise",
+      "source": "\\raisebox{0.25em}{hello}",
+      "display": false
+    },
+    {
+      "id": "text-fonts",
+      "source": "\\textsf{sans}\\quad\\texttt{code}\\quad\\mathbf{bold}",
+      "display": false
+    },
+    {
+      "id": "macro-isolation",
+      "source": "\\newcommand{\\local}{z}\\local",
+      "display": false
+    }
+  ]
+}

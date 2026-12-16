@@ -1,0 +1,22 @@
+# Build & runtime caches
+.build/
+.audit/
+native-core/target/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+tools/source-tools/node_modules/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/settings.json
