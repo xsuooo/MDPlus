@@ -57,6 +57,6 @@ exe = EXE(
     name="MDPlus", debug=False, bootloader_ignore_signals=False,
     strip=False, upx=False, console=False,
     icon=str(repository / "assets/icons/icon.ico"),
-    disable_windowed_traceback=False,
+    disable_windowed_traceback=True,
 )
 collect = COLLECT(exe, analysis.binaries, analysis.datas, strip=False, upx=False, name="MDPlus")

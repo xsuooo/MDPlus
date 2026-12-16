@@ -1095,6 +1095,21 @@ def main(argv=None) -> int:
     from .application import NativeMainWindow
     from .host import SingleInstance
     evidence_mode = args.smoke or args.probe_dir is not None
+    evidence_dir = (args.output or args.probe_dir or AUDIT_ROOT / "smoke").resolve() if evidence_mode else None
+
+    def report_fatal(title: str, error: BaseException | str, parent=None) -> None:
+        message = str(error)
+        if evidence_dir is not None:
+            try:
+                evidence_dir.mkdir(parents=True, exist_ok=True)
+                (evidence_dir / "error.log").write_text(f"{title}: {message}\n", encoding="utf-8")
+            except OSError:
+                pass
+        if sys.stderr:
+            print(f"{title}: {message}", file=sys.stderr, flush=True)
+        elif not evidence_mode:
+            QMessageBox.critical(parent, title, message)
+
     data_dir = args.data_dir or (
         (args.output or args.probe_dir or AUDIT_ROOT / "smoke") / "profile"
         if evidence_mode else
@@ -1111,15 +1126,12 @@ def main(argv=None) -> int:
             if not single.start(paths):
                 return 0
         except Exception as error:
-            QMessageBox.critical(None, "MDPlus 无法启动", str(error))
+            report_fatal("MDPlus 无法启动", error)
             return 1
     try:
         backend = NativeBackend(data_dir)
     except Exception as error:
-        if sys.stderr:
-            print(str(error), file=sys.stderr)
-        else:
-            QMessageBox.critical(None, "MDPlus 无法启动", str(error))
+        report_fatal("MDPlus 无法启动", error)
         single.close()
         return 1
     renderer = Renderer()
@@ -1150,10 +1162,7 @@ def main(argv=None) -> int:
         else:
             path, base_dir, title = None, AUDIT_ROOT, "MDPlus"
     except Exception as error:
-        if sys.stderr:
-            print(str(error), file=sys.stderr)
-        else:
-            QMessageBox.critical(window, "文稿无法打开", str(error))
+        report_fatal("文稿无法打开", error, parent=window)
         shutdown()
         return 1
 
@@ -1210,8 +1219,7 @@ def main(argv=None) -> int:
                 if errors:
                     raise ValueError("混合文稿存在渲染错误")
             except Exception as error:
-                if sys.stderr:
-                    print(f"Smoke failed: {error}", file=sys.stderr, flush=True)
+                report_fatal("Smoke failed", error)
                 application.exit(1)
                 return
             QTimer.singleShot(0, application.quit)

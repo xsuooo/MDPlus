@@ -57,23 +57,61 @@ foreach ($name in @('TEMP', 'TMP', 'QT_QPA_PLATFORM', 'MDPLUS_NATIVE_RUNTIME_DIR
 $results = [Collections.Generic.List[object]]::new()
 
 function Invoke-DeliveryProcess([string]$Executable, [string[]]$Arguments, [string]$Name, [string]$NsisInstallDirectory) {
+    $startedAt = [DateTime]::UtcNow
+    Write-Host ("[{0}] Starting {1}: {2}" -f $startedAt.ToString('o'), $Name, $Executable)
     $start = [Diagnostics.ProcessStartInfo]::new($Executable)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
+    $captureLogs = -not [bool]$NsisInstallDirectory
     if ($NsisInstallDirectory) {
         # NSIS consumes the unquoted remainder of the command line after /D=.
         # ArgumentList quotes a path containing spaces, so NSIS misses the override.
         $start.Arguments = "/S /NOINTEGRATION /D=$NsisInstallDirectory"
     } else {
         foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     }
+    $stdoutPath = Join-Path $evidence ($Name + '.stdout.log')
+    $stderrPath = Join-Path $evidence ($Name + '.stderr.log')
+    $stdoutBuf = [Text.StringBuilder]::new()
+    $stderrBuf = [Text.StringBuilder]::new()
     $process = [Diagnostics.Process]::Start($start)
+    if ($captureLogs) {
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+    }
     try {
         if (-not $process.WaitForExit(180000)) {
+            $pidValue = $process.Id
+            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $pidValue" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessId):$($_.Name) $($_.CommandLine)" })
             $process.Kill($true)
+            if ($captureLogs) {
+                if ($stdoutTask.Wait(3000)) { [void]$stdoutBuf.Append($stdoutTask.Result) }
+                if ($stderrTask.Wait(3000)) { [void]$stderrBuf.Append($stderrTask.Result) }
+                [IO.File]::WriteAllText($stdoutPath, $stdoutBuf.ToString(), [Text.UTF8Encoding]::new($false))
+                [IO.File]::WriteAllText($stderrPath, $stderrBuf.ToString(), [Text.UTF8Encoding]::new($false))
+            }
+            Write-Host "[$Name] Timed out after 180s. Children: $($children -join ' | ')"
+            if ($stderrBuf.Length -gt 0) { Write-Host "[$Name] STDERR: $($stderrBuf.ToString())" }
+            if ($stdoutBuf.Length -gt 0) { Write-Host "[$Name] STDOUT: $($stdoutBuf.ToString())" }
             throw "$Name timed out."
         }
-        if ($process.ExitCode -ne 0) { throw "$Name exited with $($process.ExitCode)." }
+        if ($captureLogs) {
+            if ($stdoutTask.Wait(5000)) { [void]$stdoutBuf.Append($stdoutTask.Result) }
+            if ($stderrTask.Wait(5000)) { [void]$stderrBuf.Append($stderrTask.Result) }
+            [IO.File]::WriteAllText($stdoutPath, $stdoutBuf.ToString(), [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText($stderrPath, $stderrBuf.ToString(), [Text.UTF8Encoding]::new($false))
+        }
+        $elapsed = ([DateTime]::UtcNow - $startedAt).TotalSeconds
+        Write-Host ("[{0}] Finished {1} in {2:N1}s (exit={3})" -f [DateTime]::UtcNow.ToString('o'), $Name, $elapsed, $process.ExitCode)
+        if ($process.ExitCode -ne 0) {
+            if ($stderrBuf.Length -gt 0) { Write-Host "[$Name] STDERR: $($stderrBuf.ToString())" }
+            if ($stdoutBuf.Length -gt 0) { Write-Host "[$Name] STDOUT: $($stdoutBuf.ToString())" }
+            throw "$Name exited with $($process.ExitCode)."
+        }
         $results.Add([ordered]@{ name = $Name; exitCode = $process.ExitCode })
     } finally { $process.Dispose() }
 }
