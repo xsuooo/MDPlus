@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native-windows:
+    name: Native Qt, Rust core and Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: '1'
+      PYTHONFAULTHANDLER: '1'
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Use Python 3.15.2 x64
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.15.2'
+          architecture: x64
+      - name: Use Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tools/source-tools/package-lock.json
+      - name: Use Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Prepare isolated build directories
+        run: |
+          $temporary = Join-Path $env:GITHUB_WORKSPACE '.build/ci/temp'
+          New-Item -ItemType Directory -Path $temporary -Force | Out-Null
+          "TEMP=$temporary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$temporary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Prepare dependencies, source-tools, fonts and Release core
+        run: |
+          ./setup.ps1
+          & ./.build/venv/Scripts/python.exe -m pip install -r requirements-build.txt -r requirements-test.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Build/test dependency installation failed.' }
+      - name: Check Rust core
+        run: |
+          cargo fmt --manifest-path native-core/Cargo.toml --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Rust core formatting failed.' }
+          cargo clippy --manifest-path native-core/Cargo.toml --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'Rust core Clippy failed.' }
+          cargo test --manifest-path native-core/Cargo.toml --locked *> .build/ci/rust-tests.log
+          if ($LASTEXITCODE -ne 0) { Get-Content .build/ci/rust-tests.log; throw 'Rust core tests failed.' }
+      - name: Run complete Qt regression with fault diagnostics
+        run: |
+          & ./.build/venv/Scripts/python.exe -X faulthandler -u -m unittest discover -s tests -v *> .build/ci/qt-tests.log
+          $result = $LASTEXITCODE
+          Get-Content .build/ci/qt-tests.log -Tail 25
+          if ($result -ne 0) { throw "Qt regression failed ($result)." }
+      - name: Install NSIS 3.11
+        run: |
+          choco install nsis --version=3.11 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed.' }
+      - name: Build self-contained Windows EXE installer
+        run: |
+          ./build-native-installer.ps1 -OutputDirectory .build/ci/installer -MakeNsis "${env:ProgramFiles(x86)}/NSIS/makensis.exe" *> .build/ci/package.log
+      - name: Verify isolated install, upgrade, packaged exports and uninstall
+        run: |
+          ./scripts/windows/test-native-delivery.ps1 -InstallerDirectory .build/ci/installer -EvidenceDirectory .build/ci/delivery *> .build/ci/delivery.log
+      - name: Preserve diagnostics and installer artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdplus-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .build/ci/*.log
+            .build/ci/installer/*.log
+            .build/ci/installer/*.json
+            .build/ci/installer/*-setup.exe
+            .build/ci/installer/SHA256SUMS
+            .build/ci/delivery/verification.json
+            .build/ci/delivery/smoke/
+            .build/ci/delivery/open/ready.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
