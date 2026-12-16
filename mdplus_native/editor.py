@@ -538,6 +538,8 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
         self._local_document = LocalDocument(self)
         self.setDocument(self._local_document)
         self._table_serialization = semantic.TableSerializationCache(self._local_document)
+        self._band_selection = None
+        self.cursorPositionChanged.connect(self._clear_stale_band_selection)
         self.object_renderer = SpecialObjectRenderer(self, renderer)
         self.document().documentLayout().registerHandler(SPECIAL_OBJECT, self.object_renderer)
         self._source_snapshots: OrderedDict[tuple[str, str], str] = OrderedDict()
@@ -738,6 +740,8 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
             self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().minimum())
         else:
+            if self.has_lazy_tables():
+                self.materialize_all_tables()
             incoming = LocalDocument()
             incoming.setDefaultFont(self.document().defaultFont())
             incoming.setBaseUrl(self.document().baseUrl())
@@ -989,6 +993,8 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
     def insertFromMimeData(self, source):  # noqa: N802
         if self.has_lazy_tables():
             self.materialize_all_tables()
+        if not self.isReadOnly():
+            self._clear_cross_band_selection(self.textCursor())
         if source.hasFormat(FRAGMENT_MIME):
             data = bytes(source.data(FRAGMENT_MIME))
             if len(data) > MAX_CLIPBOARD_BYTES:
@@ -1378,13 +1384,127 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
             from PySide6.QtWidgets import QApplication
             QApplication.clipboard().setMimeData(self.createMimeDataFromSelection())
 
+    def _clear_stale_band_selection(self):
+        if getattr(self, "_updating_band_selection", False):
+            return
+        self._band_selection = None
+
+    def _cross_band_table_selection(self, cursor: QTextCursor):
+        """Return (bands, start_pos, end_pos) when cursor spans sibling QTextTables of one banded table."""
+        if not cursor.hasSelection():
+            return None
+        doc = self.document()
+        start_pos = cursor.selectionStart()
+        end_pos = cursor.selectionEnd()
+        tracked = getattr(self, "_band_selection", None)
+        if tracked is not None:
+            tracked_band, tracked_sel, exact_a, exact_b = tracked
+            if tracked_sel == (start_pos, end_pos):
+                probe = QTextCursor(doc)
+                probe.setPosition(min(doc.characterCount() - 1, max(0, exact_a)))
+                tbl = probe.currentTable()
+                if tbl is not None and tbl.format().property(semantic.TABLE_BAND) == tracked_band:
+                    bands, _ = semantic.table_bands(doc, tbl)
+                    if len(bands) >= 2:
+                        return bands, min(exact_a, exact_b), max(exact_a, exact_b)
+        limit = doc.characterCount() - 1
+        start_cur = QTextCursor(doc)
+        start_cur.setPosition(start_pos)
+        end_cur = QTextCursor(doc)
+        end_cur.setPosition(end_pos)
+        start_table = start_cur.currentTable()
+        end_table = end_cur.currentTable()
+        if start_table is None and start_pos + 1 <= limit:
+            probe = QTextCursor(doc)
+            probe.setPosition(start_pos + 1)
+            candidate = probe.currentTable()
+            if candidate is not None and candidate.firstPosition() - 1 == start_pos:
+                start_table = candidate
+        if end_table is None and end_pos - 1 >= 0:
+            probe = QTextCursor(doc)
+            probe.setPosition(end_pos - 1)
+            candidate = probe.currentTable()
+            if candidate is not None and candidate.lastPosition() + 1 == end_pos:
+                end_table = candidate
+        if start_table is not None and end_table is not None and start_table == end_table:
+            return None
+        start_band = (
+            start_table.format().property(semantic.TABLE_BAND)
+            if start_table is not None
+            else start_cur.block().blockFormat().property(semantic.TABLE_BAND)
+        )
+        end_band = (
+            end_table.format().property(semantic.TABLE_BAND)
+            if end_table is not None
+            else end_cur.block().blockFormat().property(semantic.TABLE_BAND)
+        )
+        if not start_band or start_band != end_band:
+            return None
+        anchor_table = start_table or end_table
+        if anchor_table is None:
+            return None
+        bands, _ = semantic.table_bands(doc, anchor_table)
+        if len(bands) < 2:
+            return None
+        # Allow whole-document or outside-table selections (e.g., Ctrl+A + Delete) to delete the table normally.
+        if start_pos < bands[0].firstPosition() - 1 or end_pos > bands[-1].lastPosition() + 1:
+            return None
+        return bands, start_pos, end_pos
+
+    def _clear_cross_band_selection(self, cursor: QTextCursor, insert_text: str = "") -> bool:
+        """Clear only selected cells across a banded table seam without destroying whole QTextTable bands."""
+        hit = self._cross_band_table_selection(cursor)
+        if hit is None:
+            return False
+        bands, start_pos, end_pos = hit
+        doc = self.document()
+        edit = QTextCursor(doc)
+        first_caret = None
+        edit.beginEditBlock()
+        try:
+            # Clear cell ranges in reverse document order so earlier positions stay stable.
+            ranges = []
+            for table in bands:
+                if table.lastPosition() < start_pos or table.firstPosition() > end_pos:
+                    continue
+                for row in range(table.rows()):
+                    for col in range(table.columns()):
+                        cell = table.cellAt(row, col)
+                        c_start = cell.firstPosition()
+                        c_end = cell.lastPosition()
+                        if c_end < start_pos or c_start > end_pos:
+                            continue
+                        lo = max(start_pos, c_start)
+                        hi = min(end_pos, c_end)
+                        if first_caret is None:
+                            first_caret = lo
+                        if hi > lo:
+                            ranges.append((lo, hi))
+            for lo, hi in reversed(ranges):
+                cell_cur = QTextCursor(doc)
+                cell_cur.setPosition(lo)
+                cell_cur.setPosition(hi, QTextCursor.MoveMode.KeepAnchor)
+                cell_cur.removeSelectedText()
+            caret = QTextCursor(doc)
+            caret.setPosition(first_caret if first_caret is not None else start_pos)
+            if insert_text:
+                caret.insertText(insert_text)
+        finally:
+            edit.endEditBlock()
+        self.setTextCursor(caret)
+        return True
+
     def cut(self):
         self.copy()
+        if self.isReadOnly():
+            return
         if self.has_lazy_tables():
             self.materialize_all_tables()
         if not self.delete_selected_images():
             cursor = self.textCursor()
             if cursor.hasSelection():
+                if self._clear_cross_band_selection(cursor):
+                    return
                 with self._fence_edit(cursor):
                     cursor.removeSelectedText()
 
@@ -1411,17 +1531,24 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
 
     def undo(self):
         super().undo()
+        semantic.sync_lazy_tables_after_history(self.document())
         deleted = self._deleted_image_selection
         if deleted:
             if all((image_format := self._image_format_at(position)) is not None and image_format.name() == url
                    for position, url in zip(deleted["positions"], deleted["urls"])):
                 self.select_images(deleted["positions"])
 
+    def redo(self):
+        super().redo()
+        semantic.sync_lazy_tables_after_history(self.document())
+
     def inputMethodEvent(self, event):  # noqa: N802
         self._composing = bool(event.preeditString())
         has_edit = bool(event.commitString() or event.preeditString() or event.replacementLength())
         if has_edit and not self.isReadOnly() and self.has_lazy_tables():
             self.materialize_all_tables()
+        if has_edit and not self.isReadOnly():
+            self._clear_cross_band_selection(self.textCursor())
         cursor = self.textCursor()
         structural = has_edit and (
             self.document().findBlock(cursor.selectionStart()) != self.document().findBlock(cursor.selectionEnd())
@@ -1479,6 +1606,12 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
                     if self.activate_link():
                         event.accept()
                         return
+            if not self.isReadOnly() and self.has_lazy_tables() and event.key() in (
+                Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Backtab,
+                Qt.Key.Key_Backspace, Qt.Key.Key_Delete, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight,
+                Qt.Key.Key_Space,
+            ):
+                self.materialize_all_tables()
             if self.writing_key(event):
                 event.accept()
                 return
@@ -1514,6 +1647,13 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
             spans_blocks = self.document().findBlock(cursor.selectionStart()) != self.document().findBlock(cursor.selectionEnd())
             deletes = (event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
                        and (cursor.hasSelection() or cursor.atBlockStart() or cursor.atBlockEnd()))
+        if not self.isReadOnly() and (deletes or printable or event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            if self._clear_cross_band_selection(cursor, insert_text=text if printable else ""):
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self.textCursor().insertText("\n")
+                if not self._composing and printable:
+                    self.apply_input_rule()
+                return
         structural = ((spans_blocks and printable) or deletes
                       or event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter))
         breaks = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
@@ -1563,8 +1703,22 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
         target_col = min(cell.column(), target_band.columns() - 1)
         dest_pos = target_band.cellAt(target_row, target_col).firstCursorPosition().position()
         mode = QTextCursor.MoveMode.KeepAnchor if keep_anchor else QTextCursor.MoveMode.MoveAnchor
+        band_id = table.format().property(semantic.TABLE_BAND)
+        exact_anchor = (
+            self._band_selection[2]
+            if (keep_anchor and self._band_selection and self._band_selection[0] == band_id)
+            else cursor.anchor()
+        )
         cursor.setPosition(dest_pos, mode)
-        self.setTextCursor(cursor)
+        self._updating_band_selection = True
+        try:
+            self.setTextCursor(cursor)
+            if keep_anchor and cursor.hasSelection():
+                self._band_selection = (band_id, (cursor.selectionStart(), cursor.selectionEnd()), exact_anchor, dest_pos)
+            else:
+                self._band_selection = None
+        finally:
+            self._updating_band_selection = False
         self.ensureCursorVisible()
         return True
 

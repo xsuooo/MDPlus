@@ -205,6 +205,30 @@ class PreferenceTests(unittest.TestCase):
             APP.setFont(previous)
             window.deleteLater()
 
+    def test_ctrl_shift_tab_backtab_roundtrip_and_shortcut_manager_dispatch(self):
+        from PySide6.QtGui import QKeySequence
+        from mdplus_native.preferences import ShortcutManager, key_sequences
+
+        self.assertEqual(binding_from_sequence(QKeySequence("Ctrl+Shift+Backtab")), "ctrl+shift+tab")
+        self.assertEqual(binding_from_sequence(QKeySequence("Ctrl+Shift+Tab")), "ctrl+shift+tab")
+        self.assertEqual(binding_from_sequence(QKeySequence("Backtab")), "shift+tab")
+        self.assertEqual(binding_from_sequence(key_sequence("ctrl+shift+tab")), "ctrl+shift+tab")
+        seqs = [s.toString(QKeySequence.SequenceFormat.PortableText) for s in key_sequences("ctrl+shift+tab")]
+        self.assertIn("Ctrl+Shift+Backtab", seqs)
+        self.assertIn("Ctrl+Shift+Tab", seqs)
+
+        window = QMainWindow()
+        triggered = []
+        manager = ShortcutManager(window, {"prevTab": lambda: triggered.append("prev")})
+        manager.set_bindings({"prevTab": ["ctrl+shift+tab"]})
+        self.assertEqual(len(manager.shortcuts), 1)
+        registered = [s.toString(QKeySequence.SequenceFormat.PortableText) for s in manager.shortcuts[0].keys()]
+        self.assertIn("Ctrl+Shift+Backtab", registered)
+        self.assertIn("Ctrl+Shift+Tab", registered)
+        manager.shortcuts[0].activated.emit()
+        self.assertEqual(triggered, ["prev"])
+        window.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

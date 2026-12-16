@@ -63,6 +63,7 @@ TABLE_BAND = _BASE + 19
 TABLE_BAND_SEAM = _BASE + 20
 TABLE_LAZY_PLACEHOLDER = _BASE + 21
 CODE_SCROLL = _BASE + 22
+TABLE_LAZY_START = _BASE + 23
 
 # Partition large Markdown tables into contiguous native QTextTable bands so Qt's
 # frame-level layout stays O(band) (~3-4 ms) on typing/undo and paints the first
@@ -93,21 +94,67 @@ class LazyTablePayload:
     special_format: object = None
     reference_scope: str = ""
 
-    def remaining_row_strings(self) -> list[str]:
+    def rows_from(self, start_row: int) -> list[str]:
+        start = max(0, min(self.total_rows, int(start_row)))
         if self.row_strings is not None:
-            return self.row_strings[self.next_row:]
-        return []
+            return self.row_strings[start:]
+        prefix = "> " * self.quote
+        return [
+            prefix + "| " + " | ".join(val.replace("|", r"\|") for val in row) + " |"
+            for row in self.raw_rows[start:]
+        ]
+
+    def remaining_row_strings(self) -> list[str]:
+        return self.rows_from(self.next_row)
+
+
+def _lazy_payload(document, lazy_id: str) -> LazyTablePayload | None:
+    lazy_map = getattr(document, "_mdplus_lazy_tables", None)
+    if lazy_map and lazy_id in lazy_map:
+        return lazy_map[lazy_id]
+    archive = getattr(document, "_mdplus_lazy_archive", None)
+    if archive and lazy_id in archive:
+        return archive[lazy_id]
+    return None
+
+
+def _placeholder_start_row(block, payload: LazyTablePayload) -> int:
+    stored = block.blockFormat().property(TABLE_LAZY_START)
+    if stored is not None:
+        return int(stored)
+    return payload.next_row
+
+
+def sync_lazy_tables_after_history(document) -> None:
+    """Keep active _mdplus_lazy_tables synced with live placeholders after Undo/Redo."""
+    archive = getattr(document, "_mdplus_lazy_archive", None)
+    if not archive:
+        return
+    from dataclasses import replace as _dc_replace
+    active: dict[str, LazyTablePayload] = {}
+    block = document.begin()
+    while block.isValid():
+        lazy_id = block.blockFormat().property(TABLE_LAZY_PLACEHOLDER)
+        if lazy_id and lazy_id in archive:
+            base = archive[lazy_id]
+            start_row = _placeholder_start_row(block, base)
+            if start_row < base.total_rows:
+                active[lazy_id] = _dc_replace(base, next_row=start_row, placeholder_block=block.blockNumber())
+        block = block.next()
+    document._mdplus_lazy_tables = active
 
 
 def has_lazy_tables(document) -> bool:
     return bool(getattr(document, "_mdplus_lazy_tables", None))
 
 
-def _placeholder_block_format(group, band_id, lazy_id, remaining_rows, est_row_height):
+def _placeholder_block_format(group, band_id, lazy_id, remaining_rows, est_row_height, start_row: int | None = None):
     fmt = QTextBlockFormat()
     fmt.setProperty(GROUP, group)
     fmt.setProperty(TABLE_BAND, band_id)
     fmt.setProperty(TABLE_LAZY_PLACEHOLDER, lazy_id)
+    if start_row is not None:
+        fmt.setProperty(TABLE_LAZY_START, int(start_row))
     fmt.setTopMargin(0)
     fmt.setBottomMargin(max(0.0, remaining_rows * est_row_height))
     fmt.setLineHeight(0, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
@@ -238,9 +285,17 @@ def materialize_lazy_table(document, lazy_id: str, *, max_bands: int | None = No
         return [], set(), None, None, {}
     payload: LazyTablePayload = lazy_map[lazy_id]
     placeholder = _find_placeholder_block(document, payload)
-    if placeholder is None or payload.next_row >= payload.total_rows:
+    start_from = _placeholder_start_row(placeholder, payload) if placeholder is not None else payload.total_rows
+    if placeholder is None or start_from >= payload.total_rows:
         lazy_map.pop(lazy_id, None)
         return [], set(), None, None, {}
+    payload.next_row = start_from
+    archive = getattr(document, "_mdplus_lazy_archive", None)
+    if archive is None:
+        archive = document._mdplus_lazy_archive = {}
+    if lazy_id not in archive:
+        from dataclasses import replace as _dc_replace
+        archive[lazy_id] = _dc_replace(payload)
 
     columns = len(payload.aligns)
     band_size = TABLE_BAND_SIZE
@@ -341,6 +396,7 @@ def materialize_lazy_table(document, lazy_id: str, *, max_bands: int | None = No
             rem = payload.total_rows - payload.next_row
             cursor.setBlockFormat(_placeholder_block_format(
                 payload.group, payload.band_id, payload.lazy_id, rem, payload.est_row_height,
+                start_row=payload.next_row,
             ))
             cursor.setCharFormat(seam_cf)
             payload.placeholder_block = cursor.blockNumber()
@@ -1701,13 +1757,14 @@ class _Importer:
             self.cursor.movePosition(next_block_op)
             self.cursor.setBlockFormat(_placeholder_block_format(
                 self.group, band_id, lazy_id, rows - eager_rows, _DEFAULT_EST_ROW_HEIGHT,
+                start_row=eager_rows,
             ))
             self.cursor.setCharFormat(seam_cf)
             placeholder_num = self.cursor.blockNumber()
             lazy_map = getattr(self.document, "_mdplus_lazy_tables", None)
             if lazy_map is None:
                 lazy_map = self.document._mdplus_lazy_tables = {}
-            lazy_map[lazy_id] = LazyTablePayload(
+            payload = LazyTablePayload(
                 lazy_id=lazy_id,
                 band_id=band_id,
                 group=self.group,
@@ -1723,6 +1780,12 @@ class _Importer:
                 special_format=self.special_format,
                 reference_scope=self.reference_scope,
             )
+            lazy_map[lazy_id] = payload
+            archive = getattr(self.document, "_mdplus_lazy_archive", None)
+            if archive is None:
+                archive = self.document._mdplus_lazy_archive = {}
+            from dataclasses import replace as _dc_replace
+            archive[lazy_id] = _dc_replace(payload)
             if all_simple and full_row_strings is not None and len(full_row_strings) == rows:
                 for b_tbl, b_lines in zip(bands, band_row_strings):
                     self.table_entries[b_tbl.objectIndex()] = b_lines
@@ -1808,6 +1871,8 @@ def populate(document: QTextDocument, source: str, special_format, node_reader, 
     document.clear()
     if hasattr(document, "_mdplus_lazy_tables"):
         document._mdplus_lazy_tables.clear()
+    if hasattr(document, "_mdplus_lazy_archive"):
+        document._mdplus_lazy_archive.clear()
     # Present one complete tree to Qt's layout and syntax highlighter. Each
     # inserted line/cell would otherwise reshape the partially built document.
     transaction = QTextCursor(document)
@@ -2143,9 +2208,9 @@ def _banded_table_string(items, node_reader, resolve_image=None, origins=None):
             band_idx += 1
         else:
             lazy_id = item.blockFormat().property(TABLE_LAZY_PLACEHOLDER)
-            lazy_map = getattr(item.document(), "_mdplus_lazy_tables", None)
-            if lazy_id and lazy_map and lazy_id in lazy_map:
-                rows.extend(lazy_map[lazy_id].remaining_row_strings())
+            payload = _lazy_payload(item.document(), lazy_id) if lazy_id else None
+            if payload is not None:
+                rows.extend(payload.rows_from(_placeholder_start_row(item, payload)))
     rows.insert(1, _table_alignment(first, prefix))
     return "\n".join(rows)
 
@@ -2416,9 +2481,9 @@ class TableSerializationCache:
         for item in items:
             if not isinstance(item, QTextTable):
                 lazy_id = item.blockFormat().property(TABLE_LAZY_PLACEHOLDER)
-                lazy_map = getattr(self.document, "_mdplus_lazy_tables", None)
-                if lazy_id and lazy_map and lazy_id in lazy_map:
-                    all_lines.extend(lazy_map[lazy_id].remaining_row_strings())
+                payload = _lazy_payload(self.document, lazy_id) if lazy_id else None
+                if payload is not None:
+                    all_lines.extend(payload.rows_from(_placeholder_start_row(item, payload)))
                 continue
             table = item
             is_first = band_idx == 0
@@ -2610,15 +2675,30 @@ def copy_metadata(source, destination):
     fmt.setProperty(TAIL, source.rootFrame().frameFormat().property(TAIL) or "")
     fmt.setProperty(REFERENCE_SCOPE, source.rootFrame().frameFormat().property(REFERENCE_SCOPE))
     frame.setFrameFormat(fmt)
+    from dataclasses import replace as _dc_replace
     lazy_map = getattr(source, "_mdplus_lazy_tables", None)
     if lazy_map:
-        from dataclasses import replace as _dc_replace
         destination._mdplus_lazy_tables = {k: _dc_replace(v) for k, v in lazy_map.items()}
+    elif hasattr(destination, "_mdplus_lazy_tables"):
+        destination._mdplus_lazy_tables.clear()
+    archive = getattr(source, "_mdplus_lazy_archive", None)
+    if archive:
+        destination._mdplus_lazy_archive = {k: _dc_replace(v) for k, v in archive.items()}
+    elif hasattr(destination, "_mdplus_lazy_archive"):
+        destination._mdplus_lazy_archive.clear()
     copy_image_resolvers(source, destination)
 
 
 def merge_metadata(source, destination):
+    from dataclasses import replace as _dc_replace
+    previous_archive = dict(getattr(destination, "_mdplus_lazy_archive", None) or {})
     copy_metadata(source, destination)
+    if previous_archive:
+        merged = getattr(destination, "_mdplus_lazy_archive", None)
+        if merged is None:
+            merged = destination._mdplus_lazy_archive = {}
+        for k, v in previous_archive.items():
+            merged.setdefault(k, _dc_replace(v))
 
 
 def discard_metadata(document):

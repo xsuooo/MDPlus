@@ -132,17 +132,43 @@ def shortcut_conflicts(bindings) -> dict[str, list[str]]:
 
 def key_sequence(binding: str) -> QKeySequence:
     parts = binding.split("+")
-    return QKeySequence("+".join([part.capitalize() for part in parts[:-1]] + [_QT_NAMES.get(parts[-1], parts[-1].upper())]))
+    key = parts[-1]
+    mods = parts[:-1]
+    if key == "tab" and "shift" in mods:
+        qt_key = "Backtab"
+    else:
+        qt_key = _QT_NAMES.get(key, key.upper())
+    return QKeySequence("+".join([part.capitalize() for part in mods] + [qt_key]))
+
+
+def key_sequences(binding: str) -> list[QKeySequence]:
+    primary = key_sequence(binding)
+    parts = binding.split("+")
+    if parts[-1] == "tab" and "shift" in parts[:-1]:
+        fallback = QKeySequence("+".join([part.capitalize() for part in parts[:-1]] + ["Tab"]))
+        return [primary, fallback]
+    return [primary]
 
 
 def binding_from_sequence(sequence: QKeySequence) -> str | None:
     if sequence.count() != 1 or sequence.isEmpty():
         return None
     raw = sequence.toString(QKeySequence.SequenceFormat.PortableText).lower()
-    parts = raw.split("+")
+    if raw.endswith("++"):
+        parts = [part for part in raw[:-2].split("+") if part] + ["+"]
+    else:
+        parts = raw.split("+")
     reverse = {value.lower(): key for key, value in _QT_NAMES.items()}
     if parts:
-        parts[-1] = reverse.get(parts[-1], parts[-1])
+        key = reverse.get(parts[-1], parts[-1])
+        if key == "backtab":
+            key = "tab"
+            if "shift" not in parts[:-1]:
+                parts = parts[:-1] + ["shift", key]
+            else:
+                parts[-1] = key
+        else:
+            parts[-1] = key
     return canonicalize("+".join(parts))
 
 
@@ -617,7 +643,8 @@ class ShortcutManager(QObject):
         for binding, action in bindings_index.items():
             if action not in self.callbacks:
                 continue
-            shortcut = QShortcut(key_sequence(binding), self.window)
+            shortcut = QShortcut(self.window)
+            shortcut.setKeys(key_sequences(binding))
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             shortcut.setAutoRepeat(False)
             shortcut.activated.connect(lambda action=action: self._run(action))

@@ -84,6 +84,45 @@ def enable_window_resize(window):
         user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)  # FRAMECHANGED, keep bounds, Z order and activation
 
 
+def _clamp_maximized_client_rect(hwnd, lparam):
+    """Inset maximized frameless WM_NCCALCSIZE rect to the monitor work area."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    user32 = ctypes.windll.user32
+    user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+    user32.MonitorFromWindow.restype = wintypes.HMONITOR
+    user32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO))
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+    monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+    if not monitor:
+        return
+    info = _MONITORINFO()
+    info.cbSize = ctypes.sizeof(_MONITORINFO)
+    if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return
+    client_rect = wintypes.RECT.from_address(int(lparam))
+    work = info.rcWork
+    mon = info.rcMonitor
+    client_rect.left = work.left
+    client_rect.top = work.top
+    client_rect.right = work.right
+    # Leave 1px at the bottom when an auto-hide taskbar makes rcWork == rcMonitor.
+    client_rect.bottom = (
+        work.bottom - 1
+        if (work.left == mon.left and work.top == mon.top and work.right == mon.right and work.bottom == mon.bottom)
+        else work.bottom
+    )
+
+
 def window_edge_hit(window, event_type, message):
     """Let Windows resize the frameless window using physical screen coordinates."""
     if os.name != "nt" or event_type != b"windows_generic_MSG":
@@ -91,19 +130,25 @@ def window_edge_hit(window, event_type, message):
     import ctypes
     from ctypes import wintypes
     msg = wintypes.MSG.from_address(int(message))
-    if msg.message == 0x83 and not window.isMaximized():  # WM_NCCALCSIZE: keep the custom title row in the client
+    user32 = ctypes.windll.user32
+    user32.IsZoomed.argtypes = (wintypes.HWND,)
+    user32.IsZoomed.restype = wintypes.BOOL
+    hwnd = wintypes.HWND(msg.hWnd)
+    if msg.message == 0x83:  # WM_NCCALCSIZE: keep the custom title row in the client
+        if msg.wParam and msg.lParam and user32.IsZoomed(hwnd):
+            _clamp_maximized_client_rect(hwnd, msg.lParam)
         return 0
     if msg.message != 0x84 or window.isFullScreen():  # WM_NCHITTEST
         return None
     rect = wintypes.RECT()
-    if not ctypes.windll.user32.GetWindowRect(wintypes.HWND(msg.hWnd), ctypes.byref(rect)):
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return None
     x = ctypes.c_short(msg.lParam & 0xffff).value
     y = ctypes.c_short((msg.lParam >> 16) & 0xffff).value
     if not (rect.left <= x < rect.right and rect.top <= y < rect.bottom):
         return None
     dpr = window.devicePixelRatioF()
-    if not window.isMaximized():
+    if not window.isMaximized() and not user32.IsZoomed(hwnd):
         grip = max(1, round(6 * dpr))
         left, right = x < rect.left + grip, x >= rect.right - grip
         top, bottom = y < rect.top + grip, y >= rect.bottom - grip

@@ -795,6 +795,13 @@ class Renderer:
     def render(self, kind: str, source: str, display: bool = True) -> RenderedMedia:
         return self.render_many([(kind, source, display)])[0]
 
+    def render_for_theme(
+        self, kind: str, source: str, display: bool = True, *, theme: str = "light"
+    ) -> RenderedMedia:
+        """Render a single item for a specific output theme without mutating live editor theme."""
+        normalized = "dark" if theme == "dark" else "light"
+        return self.render_previews([(kind, source, bool(display))], (normalized, self._font_family))[0]
+
     @staticmethod
     def _cache_key(key, appearance):
         theme, family = appearance

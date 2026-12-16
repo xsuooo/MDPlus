@@ -1391,6 +1391,69 @@ class EditorFeatureTests(unittest.TestCase):
         self.assertAlmostEqual(observed[0][1], 14.3)
         self.assertFalse(self.editor.document().isUndoAvailable())
 
+    def test_cross_band_table_selection_delete_cut_and_type_keep_surrounding_rows(self):
+        rows = ["| H1 | H2 |", "| --- | --- |"] + [f"| r{i:03d}a | r{i:03d}b |" for i in range(1, 70)]
+        source = "\n".join(rows) + "\n"
+        self.editor.set_markdown(source)
+        # Row 31 is last row of Band 0 (header + 31 data rows = 32 rows); row 32 is first row of Band 1.
+        start = self.editor.document().find("r031a")
+        self.assertFalse(start.isNull())
+        caret = QTextCursor(self.editor.document())
+        caret.setPosition(start.selectionStart())
+        self.editor.setTextCursor(caret)
+        QTest.keyClick(self.editor, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+        self.assertTrue(self.editor.textCursor().hasSelection())
+        # Press Delete across the band seam: must NOT wipe whole bands or the header.
+        QTest.keyClick(self.editor, Qt.Key.Key_Delete)
+        after_delete = self.editor.markdown()
+        self.assertIn("| H1 | H2 |", after_delete)
+        self.assertIn("| r001a | r001b |", after_delete)
+        self.assertIn("| r030a | r030b |", after_delete)
+        self.assertIn("| r033a | r033b |", after_delete)
+        self.assertIn("| r069a | r069b |", after_delete)
+        self.editor.undo()
+        self.assertEqual(self.editor.markdown(), source)
+        # Also verify typing across band seam replaces selected cells cleanly in one undo step.
+        caret = QTextCursor(self.editor.document())
+        caret.setPosition(self.editor.document().find("r031a").selectionStart())
+        self.editor.setTextCursor(caret)
+        QTest.keyClick(self.editor, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClicks(self.editor, "Z")
+        after_type = self.editor.markdown()
+        self.assertIn("| H1 | H2 |", after_type)
+        self.assertIn("Z", after_type)
+        self.assertIn("| r069a | r069b |", after_type)
+        self.editor.undo()
+        self.assertEqual(self.editor.markdown(), source)
+
+    def test_lazy_table_undo_after_materialization_and_source_sync_preserves_all_rows(self):
+        rows = ["| C1 | C2 |", "| --- | --- |"] + [f"| row{i:03d} | val{i:03d} |" for i in range(1, 230)]
+        source = "- item\n\n" + "\n".join(rows) + "\n"
+        self.editor.set_markdown(source)
+        self.assertTrue(self.editor.has_lazy_tables())
+        # Force an undoable edit BEFORE materializing (simulates an entry point that created undo history).
+        first_cur = self.editor.document().find("item")
+        first_cur.setPosition(first_cur.selectionEnd())
+        first_cur.insertText("!")
+        self.assertTrue(self.editor.document().isUndoAvailable())
+        # Now materialize while undo history already exists, then undo past materialization.
+        self.assertTrue(self.editor.materialize_all_tables())
+        self.assertFalse(self.editor.has_lazy_tables())
+        while self.editor.document().isUndoAvailable():
+            self.editor.undo()
+        restored = self.editor.markdown()
+        self.assertIn("| row001 | val001 |", restored)
+        self.assertIn("| row150 | val150 |", restored)
+        self.assertIn("| row229 | val229 |", restored)
+        # Also verify set_markdown(reset_history=False) followed by undo preserves deferred rows.
+        self.editor.set_markdown(source)
+        self.assertTrue(self.editor.has_lazy_tables())
+        self.editor.set_markdown("# Replaced\n", reset_history=False)
+        self.assertFalse(self.editor.has_lazy_tables())
+        self.editor.undo()
+        undone = self.editor.markdown()
+        self.assertIn("| row229 | val229 |", undone)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -162,6 +162,40 @@ print(instance.start([sys.argv[2]]), flush=True)
                     self.assertTrue(reveal_path(verbatim_note))
                     popen.assert_called_once_with(["explorer.exe", "/select,", str(note)])
 
+    @unittest.skipUnless(os.name == "nt", "Windows WM_NCCALCSIZE handling")
+    def test_maximized_wm_nccalcsize_clamps_to_work_area_and_suppresses_native_border(self):
+        import ctypes
+        from ctypes import wintypes
+        from mdplus_native.host import window_edge_hit
+
+        class FakeWindow:
+            def isMaximized(self):
+                return True
+
+            def isFullScreen(self):
+                return False
+
+            def devicePixelRatioF(self):
+                return 1.0
+
+        rect = wintypes.RECT(-8, -8, 1928, 1048)
+        msg = wintypes.MSG()
+        msg.hWnd = 0x1234
+        msg.message = 0x83  # WM_NCCALCSIZE
+        msg.wParam = 1
+        msg.lParam = ctypes.addressof(rect)
+
+        def fake_clamp(_hwnd, lparam):
+            target = wintypes.RECT.from_address(int(lparam))
+            target.left, target.top, target.right, target.bottom = 0, 0, 1920, 1040
+
+        with patch("ctypes.windll.user32.IsZoomed", return_value=1), \
+             patch("mdplus_native.host._clamp_maximized_client_rect", side_effect=fake_clamp) as clamp:
+            result = window_edge_hit(FakeWindow(), b"windows_generic_MSG", ctypes.addressof(msg))
+        self.assertEqual(result, 0)
+        clamp.assert_called_once()
+        self.assertEqual((rect.left, rect.top, rect.right, rect.bottom), (0, 0, 1920, 1040))
+
 
 if __name__ == "__main__":
     unittest.main()

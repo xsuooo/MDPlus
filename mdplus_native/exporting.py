@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QPageLayout,
     QPageSize,
     QPainter,
+    QPalette,
     QPdfWriter,
     QTextCharFormat,
     QTextCursor,
@@ -147,15 +148,33 @@ def _snapshot_contents(editor, original, document, owned_document):
         document._image_layout = EditorImageLayout(document)
 
     values = {}
+    live_renderer = getattr(editor.object_renderer, "renderer", None)
+    light_render = getattr(live_renderer, "render_for_theme", None)
     for item in special_nodes(document):
         key = (item["kind"], item["source"], item["display"])
         if key in values:
             continue
         node = SpecialNode(item["kind"], item["source"], item["display"], item["raw"])
+        if callable(light_render):
+            result = light_render(node.kind, node.source, node.display, theme="light")
+            if getattr(result, "error", None):
+                raise ValueError(f"{node.kind} 渲染失败，导出已停止：{result.error}")
+            svg_text = getattr(result, "svg", "") or ""
+            png_data = getattr(result, "png", None)
+            if not svg_text and not png_data:
+                raise ValueError(f"{node.kind} 没有可绘制内容，导出已停止")
+            values[key] = {
+                "svg": svg_text,
+                "png": bytes(png_data) if png_data else None,
+                "width": float(getattr(result, "width", 180.0)),
+                "height": float(getattr(result, "height", 24.0)),
+                "error": None,
+            }
+            continue
         media = editor.object_renderer.media(node)
         if media.error:
             raise ValueError(f"{node.kind} 渲染失败，导出已停止：{media.error}")
-        if media.renderer is None and media.image is None:
+        if getattr(media, "renderer", None) is None and getattr(media, "image", None) is None:
             raise ValueError(f"{node.kind} 没有可绘制内容，导出已停止")
         values[key] = {
             "svg": media.svg,
@@ -566,11 +585,18 @@ def _draw_pages(document, device, width, height, *, scale=1.0, page_numbers=None
     try:
         if not painter.begin(device):
             raise OSError("无法开始绘制打印页面")
+        print_palette = QPalette()
+        print_palette.setColor(QPalette.ColorRole.Text, QColor("#172333"))
+        print_palette.setColor(QPalette.ColorRole.WindowText, QColor("#172333"))
+        print_palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+        print_palette.setColor(QPalette.ColorRole.Window, QColor("#ffffff"))
+        print_palette.setColor(QPalette.ColorRole.Link, QColor("#245d9b"))
         for index, page in enumerate(order):
             if index and not device.newPage():
                 raise OSError("无法创建打印页面")
             top = page * height
             context = QAbstractTextDocumentLayout.PaintContext()
+            context.palette = print_palette
             context.clip = QRectF(0, top, width, height)
             painter.save()
             painter.scale(scale, scale)

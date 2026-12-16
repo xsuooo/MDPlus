@@ -206,6 +206,68 @@ class NativePdfTests(unittest.TestCase):
         self.assertIn('href="https://example.com"', markup)
         self.assertNotIn('href="other.md"', markup)
 
+    def test_dark_mode_export_uses_light_ink_and_light_specials_without_mutating_editor_cache(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QPalette
+        from mdplus_native.exporting import export_html, freeze_export
+        from mdplus_native.rendering import RenderedMedia
+
+        class ThemeAwareRenderer:
+            def __init__(self):
+                self.calls = []
+                self.theme = "dark"
+
+            def render(self, kind, source, display=True):
+                ink = "#e6e9ed" if self.theme == "dark" else "#273440"
+                return RenderedMedia(svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text fill="{ink}">x</text></svg>', width=40, height=20)
+
+            def render_for_theme(self, kind, source, display=True, *, theme="light"):
+                self.calls.append((kind, theme))
+                ink = "#e6e9ed" if theme == "dark" else "#273440"
+                return RenderedMedia(svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text fill="{ink}">x</text></svg>', width=40, height=20)
+
+        renderer = ThemeAwareRenderer()
+        self.editor.object_renderer.renderer = renderer
+        self.editor.object_renderer.set_appearance(("dark", "MiSans"))
+        self.editor.set_markdown("# Dark Body\n\n$x^2$\n")
+        # Prime dark-mode live editor cache first.
+        from mdplus_native.document import SpecialNode
+        node = SpecialNode("math", "x^2", False)
+        live_before = self.editor.object_renderer.media(node)
+        self.assertIn("#e6e9ed", live_before.svg)
+
+        previous_palette = QApplication.palette()
+        dark_palette = QPalette(previous_palette)
+        dark_palette.setColor(QPalette.ColorRole.Text, QColor("#e7e8ea"))
+        dark_palette.setColor(QPalette.ColorRole.WindowText, QColor("#e7e8ea"))
+        dark_palette.setColor(QPalette.ColorRole.Base, QColor("#1e211b"))
+        QApplication.setPalette(dark_palette)
+        try:
+            html_output = Path(self.directory.name) / "dark-mode-export.html"
+            export_html(self.editor, html_output)
+            markup = html_output.read_text(encoding="utf-8")
+            self.assertIn("#273440", markup)
+            self.assertNotIn("#e6e9ed", markup)
+            self.assertIn(("math", "light"), renderer.calls)
+            # Live dark editor cache must remain untouched.
+            self.assertIn("#e6e9ed", self.editor.object_renderer.media(node).svg)
+
+            # Verify PDF drawing renders dark ink on white paper even under dark QApplication palette.
+            with freeze_export(self.editor) as snapshot:
+                image = QImage(400, 300, QImage.Format.Format_RGB32)
+                image.fill(Qt.GlobalColor.white)
+                from mdplus_native.exporting import _draw_pages
+                _draw_pages(snapshot.document, image, 400.0, 270.0, page_numbers=lambda _t: [0])
+                dark_pixels = sum(
+                    1
+                    for y in range(image.height())
+                    for x in range(image.width())
+                    if image.pixelColor(x, y).lightness() < 120
+                )
+                self.assertGreater(dark_pixels, 20)
+        finally:
+            QApplication.setPalette(previous_palette)
+
 
 if __name__ == "__main__":
     unittest.main()

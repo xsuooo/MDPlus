@@ -333,6 +333,18 @@ class WritingKeyTests(unittest.TestCase):
                 self.editor.undo()
                 self.assert_undo_source(source)
 
+    def test_outdent_or_indent_in_plain_paragraph_never_mutates_distant_list(self):
+        source = "First paragraph\n\nSecond paragraph\n\n- Distant list item\n"
+        for key, mods in (
+            (Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier),
+            (Qt.Key.Key_BracketLeft, Qt.KeyboardModifier.ControlModifier),
+            (Qt.Key.Key_BracketRight, Qt.KeyboardModifier.ControlModifier),
+        ):
+            with self.subTest(key=key):
+                self.load(source, "First")
+                self.key(key, mods)
+                self.assertEqual(self.editor.markdown(), source)
+
 
 if __name__ == "__main__":
     unittest.main()

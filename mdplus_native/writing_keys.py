@@ -121,7 +121,7 @@ class WritingKeysMixin:
         end = cursor.selectionEnd()
         selected = []
         block = first
-        while block.isValid() and (not selected or block.position() < end):
+        while block.isValid() and (block == first or block.position() < end):
             meta = _list_metadata(block)
             if meta is not None:
                 selected.append((block, meta, block.blockFormat().marker()))
