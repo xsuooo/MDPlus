@@ -103,6 +103,19 @@ class FontLoadingTests(unittest.TestCase):
                         font.setWeight(QFont.Weight.DemiBold)
                         self.assertTrue(QRawFont.fromFont(font).supportsCharacter(ord("文")))
 
+    def test_unicode_path_falls_back_to_in_memory_font_bytes(self):
+        source = Path(__file__).resolve().parents[1] / "assets/fonts/CascadiaCode.ttf"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "installed 中文 space"
+            (root / "assets/fonts").mkdir(parents=True)
+            copied = root / "assets/fonts/CascadiaCode.ttf"
+            copied.write_bytes(source.read_bytes())
+            with patch.object(APP, "_mdplus_registered_fonts", {}, create=True), \
+                 patch.object(QFontDatabase, "addApplicationFont", return_value=-1) as by_path:
+                loaded = register_fonts(root, root / "cache", families=["Cascadia Code"])
+                self.assertEqual(by_path.call_count, 1)
+                self.assertIn("Cascadia Code", loaded["CascadiaCode.ttf"])
+
 
 if __name__ == "__main__":
     unittest.main()

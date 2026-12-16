@@ -108,6 +108,11 @@ def register_fonts(
         if key not in registry:
             font_id = QFontDatabase.addApplicationFont(str(path))
             if font_id < 0:
+                try:
+                    font_id = QFontDatabase.addApplicationFontFromData(path.read_bytes())
+                except OSError:
+                    font_id = -1
+            if font_id < 0:
                 raise RuntimeError(f"无法载入离线字体：{path.name}")
             registry[key] = (font_id, QFontDatabase.applicationFontFamilies(font_id))
         loaded[path.name] = list(registry[key][1])
