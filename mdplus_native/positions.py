@@ -134,12 +134,12 @@ def _resolve_anchor(text, encoded, anchor):
     candidates = [value for value in (nearest(after, 0), nearest(before, len(before))) if value is not None]
     if candidates:
         return min(candidates, key=lambda value: abs(value - offset))
-    lines = text.splitlines(keepends=True)
-    line = min(len(lines) - 1, max(0, _integer(anchor.get("line"))))
+    raw_lines = text.split("\n")
+    line = min(len(raw_lines) - 1, max(0, _integer(anchor.get("line"))))
     if line < 0:
         return 0
-    prefix = "".join(lines[:line])
-    content = lines[line].rstrip("\r\n")
+    prefix = "\n".join(raw_lines[:line]) + ("\n" if line > 0 else "")
+    content = raw_lines[line].rstrip("\r")
     column = min(units(content), max(0, _integer(anchor.get("column"))))
     return units(prefix) + units(content[:index_at(content, column)])
 
@@ -156,10 +156,12 @@ def capture_editor(editor) -> dict:
             max_offset = max(cursor.anchor(), cursor.position(), top.position())
             found_positions = []
             if max_offset:
-                found = document.find(" ", 0)
+                found = document.find("\u2028", 0)
+                if found.isNull() and hasattr(editor, "_position_breaks_absent"):
+                    editor._position_breaks_absent = True
                 while not found.isNull() and found.selectionStart() < max_offset:
                     found_positions.append(found.selectionStart())
-                    found = document.find(" ", found.selectionEnd())
+                    found = document.find("\u2028", found.selectionEnd())
             soft_breaks = tuple(found_positions)
         start = _plain_text_anchor(editor, cursor.anchor(), soft_breaks=soft_breaks)
         return {

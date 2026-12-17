@@ -452,14 +452,26 @@ class CodeHighlighter(QSyntaxHighlighter):
     def highlightBlock(self, text):  # noqa: N802
         active_hint = self._active_hint
         if active_hint is not None:
-            has_code, has_headings, has_tables, styled_blocks = active_hint
+            if len(active_hint) == 5:
+                has_code, has_headings, has_tables, has_quotes, styled_blocks = active_hint
+            else:
+                has_code, has_headings, has_tables, styled_blocks = active_hint
+                has_quotes = False
+            if has_quotes:
+                self.has_quotes = True
             if not (has_code or has_headings or has_tables or styled_blocks):
                 return
         else:
             doc = self.document()
             hint = getattr(doc, "_mdplus_highlight_hint", None)
             if hint is not None and hint[0] == doc.revision():
-                _, has_code, has_headings, has_tables, styled_blocks = hint
+                if len(hint) == 6:
+                    _, has_code, has_headings, has_tables, has_quotes, styled_blocks = hint
+                else:
+                    _, has_code, has_headings, has_tables, styled_blocks = hint
+                    has_quotes = False
+                if has_quotes:
+                    self.has_quotes = True
                 if not (has_code or has_headings or has_tables or styled_blocks):
                     return
             else:

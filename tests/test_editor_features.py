@@ -1576,6 +1576,23 @@ class EditorFeatureTests(unittest.TestCase):
             self.assertIsNone(decode_image_bytes(b"fake-png-header"))
         self.assertGreater(20000 * 20000 * 4, MAX_DECODED_IMAGE_BYTES)
 
+    def test_viewer_close_preserves_new_cursor_position_after_user_moves(self):
+        # Non-modal MediaViewer close must not clobber a cursor moved by the user while open.
+        self.editor.set_markdown("first\n\n" + "line\n\n" * 30 + "last\n")
+        img = QImage(20, 12, QImage.Format.Format_RGB32)
+        img.fill(Qt.GlobalColor.blue)
+        self.editor.insert_image(img)
+        pos = self.editor.image_nodes()[0]["position"]
+        self.assertTrue(self.editor.preview_image(pos))
+        viewer = self.editor._media_viewer
+        end_cur = QTextCursor(self.editor.document())
+        end_cur.movePosition(QTextCursor.MoveOperation.End)
+        self.editor.setTextCursor(end_cur)
+        moved_pos = self.editor.textCursor().position()
+        viewer.close()
+        self.app.processEvents()
+        self.assertEqual(self.editor.textCursor().position(), moved_pos)
+
 
 if __name__ == "__main__":
     unittest.main()

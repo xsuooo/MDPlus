@@ -2,7 +2,7 @@
 
 import math
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSize, QTimer, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 from .frame_clock import ScreenAnimation
@@ -45,7 +45,7 @@ def capture_theme(window, chrome, *, presented=False):
             store.endPaint()
     image = _surface(window, chrome)
     painter = QPainter(image)
-    painter.scale(image.width() / window.width(), image.height() / window.height())
+    painter.scale(image.width() / max(1, window.width()), image.height() / max(1, window.height()))
     # The OS owns the backdrop pixels. Use the theme's chrome under its tint in
     # the transient snapshot, without reading other windows or the desktop.
     window._snapshot_chrome = QColor(chrome)
@@ -85,6 +85,11 @@ class ThemeReveal(QWidget):
         self.animation.finished.connect(self.finish)
         self.hints = QApplication.styleHints()
         self.hints.accessibility().motionPreferenceChanged.connect(self.finish)
+        self._finished = False
+        self._failsafe = QTimer(self)
+        self._failsafe.setSingleShot(True)
+        self._failsafe.timeout.connect(self.finish)
+        self._failsafe.start(500)
         QApplication.instance().installEventFilter(self)
         self.show()
         self.raise_()
@@ -110,10 +115,15 @@ class ThemeReveal(QWidget):
             # Subsequent frames need only the changing band of these two rasters.
             window = self.parentWidget()
             store = window.backingStore()
-            after = _copy_raster(window, store.paintDevice(), self.chrome) if store else None
+            after = (
+                _copy_raster(window, store.paintDevice(), self.chrome)
+                if store and store.size() == window.size()
+                else None
+            )
             if after is None:
                 self.finish()
                 return
+            self._failsafe.stop()
             self.inside, self.outside = (after, self.before) if self.expanding else (self.before, after)
             self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
             # The new palette and its first paint can take more than a frame.
@@ -128,13 +138,23 @@ class ThemeReveal(QWidget):
 
     def eventFilter(self, watched, event):  # noqa: N802
         kind = event.type()
-        if (watched is self.parentWidget() and kind in (QEvent.Type.Resize, QEvent.Type.Hide, QEvent.Type.DevicePixelRatioChange, QEvent.Type.ScreenChangeInternal)
-                or kind in (QEvent.Type.KeyPress, QEvent.Type.InputMethod, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel)
-                and isinstance(watched, QWidget) and watched.window() is self.parentWidget()):
+        owner = self.parentWidget()
+        if (watched is owner and kind in (
+                QEvent.Type.Resize, QEvent.Type.Hide, QEvent.Type.Close, QEvent.Type.WindowDeactivate,
+                QEvent.Type.DevicePixelRatioChange, QEvent.Type.ScreenChangeInternal)
+                or kind in (QEvent.Type.KeyPress, QEvent.Type.InputMethod, QEvent.Type.MouseButtonPress,
+                            QEvent.Type.Wheel, QEvent.Type.ShortcutOverride)
+                and isinstance(watched, QWidget) and watched.window() is owner
+                or kind == QEvent.Type.Shortcut and owner is not None):
             self.finish()
         return False
 
     def finish(self, *_):
+        if getattr(self, "_finished", False):
+            return
+        self._finished = True
+        if hasattr(self, "_failsafe"):
+            self._failsafe.stop()
         owner = self.parentWidget()
         if owner is None:
             return

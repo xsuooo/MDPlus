@@ -297,7 +297,10 @@ class WelcomePanel(QWidget):
         menu.addAction("打开", lambda: self.open_path.emit(path))
         menu.addAction("复制文件路径", lambda: QApplication.clipboard().setText(path))
         menu.addAction("从最近列表移除", lambda: self.remove_recent.emit(path))
-        menu.exec(self.recents.viewport().mapToGlobal(point))
+        try:
+            menu.exec(self.recents.viewport().mapToGlobal(point))
+        finally:
+            menu.deleteLater()
 
 
 def scan_workspace(root: str) -> list[dict[str, str]]:
@@ -471,6 +474,7 @@ class WorkspacePanel(QScrollArea):
     def open_folder(self, root: str):
         if self._scan_lifetime.closed.is_set():
             return
+        self._requested_root = str(root)
         self._generation += 1
         self.loading = True
         self.error = None
@@ -523,13 +527,15 @@ class WorkspacePanel(QScrollArea):
         self.files_changed.emit()
 
     def refresh_folder(self):
-        if self.root:
-            self.open_folder(self.root)
+        target = self.root or getattr(self, "_requested_root", None)
+        if target:
+            self.open_folder(target)
 
     def close_folder(self):
         self._generation += 1
         self._scan_pending = None
         self.root = None
+        self._requested_root = None
         self.files = []
         self.loading = False
         self.error = None
@@ -590,7 +596,10 @@ class WorkspacePanel(QScrollArea):
         menu.addAction("打开", lambda: self.open_path.emit(path))
         menu.addAction("复制路径", lambda: QApplication.clipboard().setText(path))
         menu.addAction("在文件管理器中显示", lambda: self.reveal_requested.emit(path))
-        menu.exec(self.tree.viewport().mapToGlobal(point))
+        try:
+            menu.exec(self.tree.viewport().mapToGlobal(point))
+        finally:
+            menu.deleteLater()
 
 
 def _get(item, key, default=None):

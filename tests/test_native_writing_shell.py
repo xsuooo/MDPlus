@@ -1081,6 +1081,41 @@ class NativeWritingShellTests(unittest.TestCase):
         win.controller.tasks.flush()
         self.assertEqual(win.page().title, "handoff.md")
 
+    def test_confirm_close_activates_target_tab_and_source_wrap_syncs_across_tabs(self):
+        from PySide6.QtWidgets import QPlainTextEdit
+        first = self.page("unsaved one\n")
+        second = self.page("unsaved two\n")
+        first.saved_source = ""
+        self.window.tabs.setCurrentWidget(second)
+        shown_on_prompt = []
+
+        def fake_ask(title, detail, parent=None):
+            shown_on_prompt.append(self.window.page())
+            return SaveDecision.CANCEL
+
+        with patch("mdplus_native.application.SaveChangesDialog.ask", side_effect=fake_ask):
+            self.assertFalse(self.window.confirm_close(first))
+        self.assertEqual(shown_on_prompt, [first])
+
+        # Source wrap toggle state must sync when switching between tabs.
+        first.set_source_mode(True)
+        second.set_source_mode(True)
+        self.window.tabs.setCurrentWidget(first)
+        self.window.refresh()
+        self.window.source_wrap_button.setChecked(False)
+        self.window._toggle_source_wrap()
+        self.assertEqual(first.source.lineWrapMode(), QPlainTextEdit.LineWrapMode.NoWrap)
+        self.window.tabs.setCurrentWidget(second)
+        self.window.refresh()
+        self.assertTrue(self.window.source_wrap_button.isChecked())
+
+    def test_blockquote_only_prepared_body_sets_has_quotes(self):
+        from mdplus_native.editor import PreparedBody
+        page = self.page("")
+        prepared = PreparedBody.build("> Only a quote\n", None, {}, lambda: False, self.app.thread())
+        page.rich.adopt_opening_body(prepared)
+        self.assertTrue(page.rich.code_highlighter.has_quotes)
+
 
 if __name__ == "__main__":
     unittest.main()

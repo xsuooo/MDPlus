@@ -78,6 +78,7 @@ class NativeMainWindow(MainWindow):
         self._background_external = {}
         self._external_prompting = set()
         self._startup_handoff_paths = []
+        self._middle_tab_index = None
         self._initial_session = {"version": 1, "documents": [], "activePath": None}
         super().__init__(renderer)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
@@ -748,6 +749,11 @@ class NativeMainWindow(MainWindow):
             self.rich_mode_action.setChecked(enabled)
         if hasattr(self, "preview_action"):
             self.preview_action.setChecked(preview)
+        if hasattr(self, "source_wrap_button") and page is not None:
+            from PySide6.QtWidgets import QPlainTextEdit
+            self.source_wrap_button.setChecked(
+                page.source.lineWrapMode() != QPlainTextEdit.LineWrapMode.NoWrap
+            )
         self.source_action.setChecked(bool(page and page.is_source))
         if hasattr(self, "title_row"):
             colors = palette_for(self.preferences)
@@ -1092,6 +1098,8 @@ class NativeMainWindow(MainWindow):
         while runtime.saving or runtime.save_queue:
             self.controller.tasks.flush()
         while self.controller.needs_protection(page):
+            if page is not self.page():
+                self.tabs.setCurrentWidget(page)
             version = runtime.content_version
             choice = SaveChangesDialog.ask(
                 page.title,
@@ -1640,15 +1648,18 @@ class NativeMainWindow(MainWindow):
             [{"id": page.identity, "title": page.title, "path": str(page.path) if page.path else None} for page in self.pages()],
             self.workspace_panel.files, self.recent_files, self,
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.chosen:
-            chosen = dialog.chosen
-            if chosen.get("tabId"):
-                page = next((item for item in self.pages() if item.identity == chosen["tabId"]), None)
-                if page:
-                    self.tabs.setCurrentWidget(page)
-                    page.active_editor.setFocus()
-            elif chosen.get("path"):
-                self.open_document(chosen["path"])
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.chosen:
+                chosen = dialog.chosen
+                if chosen.get("tabId"):
+                    page = next((item for item in self.pages() if item.identity == chosen["tabId"]), None)
+                    if page:
+                        self.tabs.setCurrentWidget(page)
+                        page.active_editor.setFocus()
+                elif chosen.get("path"):
+                    self.open_document(chosen["path"])
+        finally:
+            dialog.deleteLater()
 
     def find(self, *, replace: bool = False):
         page = self.page()
@@ -2043,7 +2054,10 @@ class NativeMainWindow(MainWindow):
             menu.addSeparator()
             menu.addAction("复制文件路径", lambda: QApplication.clipboard().setText(str(page.path)))
             menu.addAction("在文件管理器中显示", lambda: self.reveal(page.path))
-        menu.exec(self.tabs.tabBar().mapToGlobal(point))
+        try:
+            menu.exec(self.tabs.tabBar().mapToGlobal(point))
+        finally:
+            menu.deleteLater()
 
     def check_recovery_at_startup(self):
         def done(entries, error):
@@ -2168,7 +2182,10 @@ class NativeMainWindow(MainWindow):
                 self.show_error("删除恢复副本失败", error)
         restore.clicked.connect(restore_selected)
         remove.clicked.connect(remove_selected)
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def export_to(self, page, kind, path):
         from .exporting import export_html, export_pdf, freeze_export
@@ -2238,8 +2255,15 @@ class NativeMainWindow(MainWindow):
                 return True
         if watched is self.tabs and event.type() == QEvent.Type.Resize and hasattr(self, "welcome"):
             self.welcome.setGeometry(self.tabs.rect())
+        if watched is self.tabs.tabBar() and event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
+            self._middle_tab_index = self.tabs.tabBar().tabAt(event.position().toPoint())
+            return True
         if watched is self.tabs.tabBar() and event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.MiddleButton:
-            self.close_tab(self.tabs.tabBar().tabAt(event.position().toPoint()))
+            pressed = self._middle_tab_index
+            self._middle_tab_index = None
+            released = self.tabs.tabBar().tabAt(event.position().toPoint())
+            if pressed is not None and pressed >= 0 and released == pressed:
+                self.close_tab(released)
             return True
         if event.type() == QEvent.Type.Wheel:
             page = self.page()

@@ -259,7 +259,10 @@ class MediaViewer(QDialog):
         self._manual_zoom = False
         self._drag = None
         self._saved_cursor = editor.textCursor()
+        self._saved_doc = editor.document()
+        self._saved_pos = (self._saved_cursor.anchor(), self._saved_cursor.position())
         self._saved_scroll = editor.verticalScrollBar().value()
+        self._suppress_restore = False
         self._editor = editor
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
@@ -389,9 +392,15 @@ class MediaViewer(QDialog):
 
     def closeEvent(self, event):  # noqa: N802
         self._end_drag()
-        self._editor.setTextCursor(self._saved_cursor)
-        self._editor.verticalScrollBar().setValue(self._saved_scroll)
-        self._editor.setFocus()
+        editor = self._editor
+        if not self._suppress_restore and editor is not None and editor.document() is self._saved_doc:
+            cur = editor.textCursor()
+            unchanged_cursor = (cur.anchor(), cur.position()) == self._saved_pos
+            unchanged_scroll = editor.verticalScrollBar().value() == self._saved_scroll
+            if unchanged_cursor and unchanged_scroll:
+                editor.setTextCursor(self._saved_cursor)
+                editor.verticalScrollBar().setValue(self._saved_scroll)
+                editor.setFocus()
         super().closeEvent(event)
 
 
@@ -669,10 +678,17 @@ class MediaMixin:
 
     def _show_media_viewer(self, image, title="图片", *, svg=None):
         if self._media_viewer is not None:
+            self._media_viewer._suppress_restore = True
             self._media_viewer.close()
         viewer = MediaViewer(self, image, title, svg=svg)
         self._media_viewer = viewer
-        viewer.destroyed.connect(lambda: setattr(self, "_media_viewer", None) if self._media_viewer is viewer else None)
+        owner_ref = weakref.ref(self)
+        viewer_ref = weakref.ref(viewer)
+        def _clear_viewer(*_args):
+            owner = owner_ref()
+            if owner is not None and owner._media_viewer is viewer_ref():
+                owner._media_viewer = None
+        viewer.destroyed.connect(_clear_viewer)
         viewer.show()
 
     def _paint_media_selection(self):

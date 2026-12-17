@@ -573,7 +573,10 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
     def _finish_lazy_materialization(self, doc, ranges, new_styled, new_band_lines, *, reset_undo: bool):
         hint = getattr(doc, "_mdplus_highlight_hint", None)
         if hint is not None:
-            doc._mdplus_highlight_hint = (doc.revision(), hint[1], hint[2], True, hint[4] | new_styled)
+            if len(hint) == 6:
+                doc._mdplus_highlight_hint = (doc.revision(), hint[1], hint[2], True, hint[4], hint[5] | new_styled)
+            else:
+                doc._mdplus_highlight_hint = (doc.revision(), hint[1], hint[2], True, hint[4] | new_styled)
         with QSignalBlocker(self), QSignalBlocker(doc):
             for first_blk, last_blk in ranges:
                 self.code_highlighter.rehighlight_range(first_blk, last_blk)

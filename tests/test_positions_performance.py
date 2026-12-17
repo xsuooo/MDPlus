@@ -152,6 +152,23 @@ class PositionRegressionTests(unittest.TestCase):
         self.assertLessEqual(units(place["start"]["before"]), 40)
         self.assertLessEqual(units(place["start"]["after"]), 40)
 
+    def test_resolve_anchor_trailing_newline_and_capture_recaches_breaks_absent(self):
+        from mdplus_native.source_editor import SourceEditor
+
+        text = "first line\nsecond line\n"
+        # Trailing empty line (line=2, col=0) must resolve to EOF, not start of line 1.
+        offset = resolve_anchor(text, {"offset": 999, "before": "nope", "after": "nope", "line": 2, "column": 0})
+        self.assertEqual(offset, units(text))
+
+        editor = self.editor(SourceEditor)
+        editor.setPlainText("alpha\nbeta\ngamma")
+        editor._position_breaks_absent = False
+        cur = editor.textCursor()
+        cur.movePosition(QTextCursor.MoveOperation.End)
+        editor.setTextCursor(cur)
+        capture_editor(editor)
+        self.assertTrue(editor._position_breaks_absent)
+
 
 if __name__ == "__main__":
     unittest.main()

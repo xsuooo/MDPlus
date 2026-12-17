@@ -64,12 +64,17 @@ class FenceControls:
         target_scroll = (not bool(self.first.blockFormat().property(semantic.CODE_SCROLL))) if scroll is None else bool(scroll)
         doc = self.editor.document()
         was_modified = doc.isModified()
+        rev_before = doc.revision()
         clean_history = not (doc.isUndoAvailable() or doc.isRedoAvailable())
+        join_previous = doc.isUndoAvailable() and not doc.isRedoAvailable()
         with QSignalBlocker(self.editor), QSignalBlocker(doc):
             if clean_history:
                 doc.setUndoRedoEnabled(False)
             tx = QTextCursor(doc)
-            tx.beginEditBlock()
+            if join_previous:
+                tx.joinPreviousEditBlock()
+            else:
+                tx.beginEditBlock()
             block = self.first
             while block.isValid() and block.blockFormat().property(semantic.CODE_ID) == identity:
                 nxt = block.next()
@@ -86,6 +91,9 @@ class FenceControls:
             if clean_history:
                 doc.setUndoRedoEnabled(True)
             doc.setModified(was_modified)
+        cache = getattr(self.editor, "_table_serialization", None)
+        if cache is not None and cache.revision == rev_before:
+            cache.revision = doc.revision()
         if self.first.userData() is not None:
             self.first.userData().offset = 0
         self.key = None

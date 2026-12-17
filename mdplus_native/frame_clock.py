@@ -82,7 +82,10 @@ class FrameClock(QObject):
         self._rate_changed()
 
     def _rate_changed(self, *_):
-        rate = self.screen.refreshRate() if self.screen else 60.
+        screen = self.screen if (self.screen is not None and isValid(self.screen)) else (
+            self.window.screen() if isValid(self.window) else None
+        )
+        rate = screen.refreshRate() if (screen is not None and isValid(screen)) else 60.
         self.period = 1 / (rate if math.isfinite(rate) and rate >= 1 else 60.)
         if self.active:
             self._start()
@@ -99,7 +102,7 @@ class FrameClock(QObject):
     def _start(self):
         # The compositor clock is desktop-wide. Mixed-refresh outputs need
         # independent deadlines from the screen actually hosting the window.
-        if not self.wait or any(abs(screen.refreshRate() * self.period - 1) > .02
+        if not self.wait or any(isValid(screen) and abs(screen.refreshRate() * self.period - 1) > .02
                                 for screen in QGuiApplication.screens()):
             if self.worker:
                 self._stop()

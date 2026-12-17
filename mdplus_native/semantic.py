@@ -1265,6 +1265,7 @@ class _Importer:
         self.has_code = False
         self.has_headings = False
         self.has_tables = False
+        self.has_quotes = False
         self.inline_styled_blocks = set()
         self._plain_char = QTextCharFormat()
         self._paragraph_fmt = QTextBlockFormat()
@@ -1821,6 +1822,7 @@ class _Importer:
             kind = token.type
             if kind == "blockquote_open":
                 self.quote += 1
+                self.has_quotes = True
             elif kind == "blockquote_close":
                 self.quote -= 1
             elif kind in ("bullet_list_open", "ordered_list_open"):
@@ -1949,7 +1951,7 @@ def _populate_groups(document, source, tokens, special_format, cancelled=None, i
     fmt.setProperty(TAIL, "".join(lines[previous:]))
     fmt.setProperty(REFERENCE_SCOPE, importer.reference_scope)
     root.setFrameFormat(fmt)
-    hints = (importer.has_code, importer.has_headings, importer.has_tables, frozenset(importer.inline_styled_blocks))
+    hints = (importer.has_code, importer.has_headings, importer.has_tables, importer.has_quotes, frozenset(importer.inline_styled_blocks))
     return pending, importer.table_entries, importer.group_entries, hints
 
 

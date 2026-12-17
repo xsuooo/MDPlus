@@ -24,7 +24,7 @@ def _check_cancelled(cancelled):
 def _inline_text(tokens):
     parts = []
     for token in tokens or ():
-        if token.type in {"text", "code_inline", "math_inline", "html_inline"}:
+        if token.type in {"text", "text_special", "code_inline", "math_inline", "html_inline"}:
             parts.append(token.content)
         elif token.type in {"softbreak", "hardbreak"}:
             parts.append(" ")
@@ -49,6 +49,7 @@ def parse_source_outline(source: str, cancelled: threading.Event | None = None) 
         previous = match.end()
 
     markdown = parser()
+    markdown.disable("inline")
     if cancelled is not None:
         def block_guard(_state, _start, _end, _silent):
             _check_cancelled(cancelled)
@@ -62,7 +63,8 @@ def parse_source_outline(source: str, cancelled: threading.Event | None = None) 
         # fence/text rule may finish before seeing cancellation.
         markdown.block.ruler.before("table", "outline_cancel", block_guard)
         markdown.inline.ruler.before("text", "outline_cancel", inline_guard)
-    tokens = markdown.parse(source)
+    env = {}
+    tokens = markdown.parse(source, env)
     _check_cancelled(cancelled)
     headings = []
     for index, token in enumerate(tokens):
@@ -72,7 +74,9 @@ def parse_source_outline(source: str, cancelled: threading.Event | None = None) 
         inline = tokens[index + 1] if index + 1 < len(tokens) else None
         if inline is None or inline.type != "inline":
             continue
-        headings.append((_inline_text(inline.children).strip(), int(token.tag[1:]), offsets[token.map[0]]))
+        children = []
+        markdown.inline.parse(inline.content, markdown, env, children)
+        headings.append((_inline_text(children).strip(), int(token.tag[1:]), offsets[token.map[0]]))
     return headings
 
 

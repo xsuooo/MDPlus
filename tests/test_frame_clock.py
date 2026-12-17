@@ -155,6 +155,24 @@ class FrameClockTests(unittest.TestCase):
         clock._outputs_changed()
         clock.deleteLater()
 
+    def test_theme_reveal_finishes_on_shortcut_and_rate_changed_survives_deleted_screen(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent, QPixmap
+        from mdplus_native.theme_transition import ThemeReveal
+
+        before = QPixmap(self.window.size())
+        before.fill(Qt.GlobalColor.white)
+        self.window.theme_reveal = reveal = ThemeReveal(self.window, before, "#ffffff", True, QPointF(10, 10))
+        shortcut_event = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_F2, Qt.KeyboardModifier.NoModifier)
+        reveal.eventFilter(self.window, shortcut_event)
+        self.assertIsNone(self.window.theme_reveal)
+
+        # Deleted/invalid screen passed to _rate_changed must not raise RuntimeError.
+        self.clock.screen = Mock()
+        with patch("mdplus_native.frame_clock.isValid", side_effect=lambda obj: obj is self.window):
+            self.clock._rate_changed()
+        self.assertAlmostEqual(self.clock.period, 1 / 60.)
+
 
 if __name__ == "__main__":
     unittest.main()

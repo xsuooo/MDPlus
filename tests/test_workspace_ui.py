@@ -200,6 +200,34 @@ application.exec()
         self.assertIn(b"read-started", result.stdout)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
 
+    def test_refresh_retries_failed_folder_open(self):
+        attempts = []
+
+        def flaky(root):
+            attempts.append(root)
+            if len(attempts) == 1:
+                raise OSError("temporary offline")
+            return [{"path": str(Path(root) / "ok.md"), "name": "ok.md", "relativePath": "ok.md"}]
+
+        panel = WorkspacePanel(scanner=flaky)
+        self.addCleanup(panel.close)
+        self.addCleanup(panel.deleteLater)
+        panel.open_folder(r"C:\missing-workspace")
+        deadline = time.monotonic() + 3.0
+        while panel.loading and time.monotonic() < deadline:
+            APP.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(panel.root)
+        self.assertIsNotNone(panel.error)
+        panel.refresh_folder()
+        deadline = time.monotonic() + 3.0
+        while panel.loading and time.monotonic() < deadline:
+            APP.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(panel.root, r"C:\missing-workspace")
+        self.assertEqual(len(panel.files), 1)
+
 
 class QuickOpenTests(unittest.TestCase):
     def test_dedupe_precedence_and_multi_token_filter(self):
