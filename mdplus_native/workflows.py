@@ -527,6 +527,8 @@ class DocumentController(QObject):
         return future
 
     def check_external(self, page=None):
+        if page is None and QApplication.activeModalWidget() is not None:
+            return
         for runtime in list(self.runtimes.values()):
             item = runtime.page
             if page is not None and item is not page:

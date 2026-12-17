@@ -261,6 +261,25 @@ class SearchTests(unittest.TestCase):
         self.assertIs(panel.controller.editor, second)
         self.assertTrue(second.extraSelections())
 
+    def test_replace_reports_distinct_reasons_for_readonly_and_composing(self):
+        editor = RichEditor()
+        editor.set_markdown("hello world\n")
+        panel = SearchPanel(lambda: editor)
+        panel.open(replace=True)
+        panel.query.setText("hello")
+        panel.replacement.setText("hi")
+        editor.setReadOnly(True)
+        panel.replace(all_matches=False)
+        self.assertIn("只读", panel.feedback.text())
+        self.assertNotIn("输入法", panel.feedback.text())
+        editor.setReadOnly(False)
+        editor._composing = True
+        panel.replace(all_matches=False)
+        self.assertIn("输入法", panel.feedback.text())
+        editor._composing = False
+        editor.deleteLater()
+        panel.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

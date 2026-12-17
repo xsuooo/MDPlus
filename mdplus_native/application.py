@@ -14,13 +14,14 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QTimer, Qt, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QImage, QKeySequence, QLinearGradient, QPainter, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout,
-    QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
     QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid
 
 from .app import MainWindow, DocumentPage, demo_document
 from .dialogs import SaveChangesDialog, SaveDecision
-from .editor import PreparedBody
+from .editor import PreparedBody, RichEditor
 from .frame_clock import WheelScroll
 from .host import (
     FileDropFilter, WindowBounds, capture_window, enable_window_resize,
@@ -75,6 +76,8 @@ class NativeMainWindow(MainWindow):
         self._sidebar_override = None
         self._close_epoch = 0
         self._background_external = {}
+        self._external_prompting = set()
+        self._startup_handoff_paths = []
         self._initial_session = {"version": 1, "documents": [], "activePath": None}
         super().__init__(renderer)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
@@ -239,7 +242,8 @@ class NativeMainWindow(MainWindow):
         self.search_action = primary["search"] = self.action("查找", self.toggle_search, None, edit_menu)
         self.search_action.setCheckable(True)
         self._document_actions.append(primary["search"])
-        self.action("替换", lambda: self.search_panel.open(replace=True), "Ctrl+H", edit_menu)
+        self.replace_action = self.action("替换", lambda: self.find(replace=True), "Ctrl+H", edit_menu)
+        self._document_actions.append(self.replace_action)
         self.heading = PreferenceCombo(self)
         self.heading.setAccessibleName("段落样式")
         self.heading.addItems(["正文"] + [f"标题 {level}" for level in range(1, 7)])
@@ -284,7 +288,7 @@ class NativeMainWindow(MainWindow):
                                ("左对齐", "alignLeft"), ("居中", "alignCenter"), ("右对齐", "alignRight"),
                                ("删除表格", "deleteTable")):
             self._table_commands[command] = self.action(label, lambda checked=False, c=command: self.rich_action("table_action", c), None, table_menu)
-        primary["image"] = self.action("插入图片", self.insert_image, None, insert_menu)
+        self._image_action = primary["image"] = self.action("插入图片", self.insert_image, None, insert_menu)
         self._document_actions.append(primary["image"])
         self._rich_actions.append(self.action("公式…", lambda: self.insert_special("math"), None, insert_menu))
         self._rich_actions.append(self.action("Mermaid…", lambda: self.insert_special("mermaid"), None, insert_menu))
@@ -294,7 +298,12 @@ class NativeMainWindow(MainWindow):
         self.source_action = primary["code"] = self.action("Markdown", lambda checked=False: self.set_editor_mode("source" if not (self.page() and self.page().is_source) else "rich"), None, view_menu)
         self.source_action.setCheckable(True)
         self._document_actions.append(self.source_action)
-        self.preview_action = primary["eye"] = self.action("阅读预览", lambda checked=False: self.set_editor_mode("preview" if not (self.page() and getattr(self.page(), "is_preview", False)) else "rich"), "Ctrl+Shift+R", view_menu)
+        self.preview_action = primary["eye"] = self.action(
+            "阅读预览",
+            lambda checked=False: None if self._is_composing_focus() else self.set_editor_mode("preview" if not (self.page() and getattr(self.page(), "is_preview", False)) else "rich"),
+            "Ctrl+Shift+R",
+            view_menu,
+        )
         self.preview_action.setCheckable(True)
         self._document_actions.append(self.preview_action)
         self.outline_action = primary["outline"] = self.action("切换目录", self.toggle_sidebar, None, view_menu)
@@ -380,7 +389,7 @@ class NativeMainWindow(MainWindow):
         src_row.setContentsMargins(14, 0, 14, 0)
         src_row.setSpacing(6)
         src_img = tool_button("插入本地图片", symbol="image", text="插入图片", callback=self.insert_image)
-        src_find = tool_button("查找与替换", symbol="search", text="查找 / 替换", callback=lambda: self.search_panel.open(replace=True))
+        src_find = tool_button("查找与替换", symbol="search", text="查找 / 替换", callback=lambda: self.find(replace=True))
         self.source_wrap_button = tool_button("切换源码自动折行", text="自动折行", callback=self._toggle_source_wrap)
         self.source_wrap_button.setCheckable(True)
         self.source_wrap_button.setChecked(True)
@@ -731,6 +740,10 @@ class NativeMainWindow(MainWindow):
             action.setEnabled(enabled)
         for action in self._document_actions:
             action.setEnabled(page is not None)
+        if hasattr(self, "_image_action"):
+            self._image_action.setEnabled(bool(page) and not preview)
+        if hasattr(self, "replace_action"):
+            self.replace_action.setEnabled(bool(page) and not preview)
         if hasattr(self, "rich_mode_action"):
             self.rich_mode_action.setChecked(enabled)
         if hasattr(self, "preview_action"):
@@ -854,6 +867,11 @@ class NativeMainWindow(MainWindow):
     def open_paths(self, paths):
         if self._finalizing_close:
             return []
+        if self._restoring_session:
+            for item in paths:
+                self._startup_handoff_paths.append(path_key(item))
+            self._restoring_session = False
+            self.tabs.tabBar().set_restoring(False)
         if self._reveal_pending:
             self._reveal_pending = False
             if self._reveal_timer is not None:
@@ -874,6 +892,7 @@ class NativeMainWindow(MainWindow):
                     page.restore_place(place)
                 if activate:
                     self.tabs.setCurrentWidget(page)
+                    self._focus_active_editor(page)
                 return getattr(page, "_opening_future", None) or completed(page)
         pending = self.pending_opens.get(requested)
         if pending:
@@ -946,6 +965,7 @@ class NativeMainWindow(MainWindow):
                 page.restore_place(future.place)
             if future.activate_on_open:
                 self.tabs.setCurrentWidget(page)
+                self._focus_active_editor(page)
             self.push_recent(snapshot["path"], page.title)
             self.refresh()
             if not existing and body is not None:
@@ -1209,6 +1229,25 @@ class NativeMainWindow(MainWindow):
         finally:
             self._closing = False
 
+    def _focus_active_editor(self, page=None):
+        target = page or self.page()
+        if not target or not isValid(target) or QApplication.activeModalWidget() is not None:
+            return
+        focus = QApplication.focusWidget()
+        if focus is not None and isinstance(focus, QLineEdit) and focus.isVisible():
+            return
+        target.active_editor.setFocus()
+
+    def _is_composing_focus(self) -> bool:
+        focus = QApplication.focusWidget()
+        return bool(
+            focus is not None and (
+                focus.property("mdplus_composing")
+                or getattr(focus, "_composing", False)
+                or getattr(focus, "is_composing", False)
+            )
+        )
+
     def external_changed(self, page, disk):
         runtime = self.controller.runtimes.get(id(page))
         if not runtime or self._closing:
@@ -1218,16 +1257,24 @@ class NativeMainWindow(MainWindow):
                     and path_key(page.path) == path_key(disk["path"]) and runtime.detected_revision == disk["revision"])
         if not still_offered():
             return
-        if page is not self.page():
+        if page is not self.page() or QApplication.activeModalWidget() is not None or page in self._external_prompting:
             self._background_external[page] = disk
             return
         if disk["revision"] is None:
             self.show_notice("磁盘文稿已移除", "本地内容继续保留；保存可重新创建，或另存为。")
             return
         version = runtime.content_version
-        if self.confirm("磁盘文稿已改变", f"「{page.title}」的内容已被其他程序修改。\n是否重新加载已发现的磁盘版本？取消将保留本地版本并暂停自动保存。"):
+        self._external_prompting.add(page)
+        try:
+            accepted = self.confirm("磁盘文稿已改变", f"「{page.title}」的内容已被其他程序修改。\n是否重新加载已发现的磁盘版本？取消将保留本地版本并暂停自动保存。")
+        finally:
+            self._external_prompting.discard(page)
+        if accepted:
             if runtime.content_version == version and still_offered():
                 self.controller.reload(page, disk["revision"])
+        if page in self._background_external and page is self.page() and not self._closing:
+            queued = self._background_external.pop(page)
+            QTimer.singleShot(0, lambda p=page, d=queued: self.external_changed(p, d))
 
     def _dismiss_notice(self):
         if hasattr(self, "_notice_timer"):
@@ -1283,11 +1330,11 @@ class NativeMainWindow(MainWindow):
             return
         self._reveal_pending = False
         if self._restoring_session:
-            # Fail-safe timeout fired before every session tab finished; render
-            # whatever is already loaded so the status bar and tabs are never blank.
+            # Fail-safe timeout fired before every session tab finished; unblock
+            # live UI refreshes immediately so the visible window stays responsive.
             self._restoring_session = False
+            self.tabs.tabBar().set_restoring(False)
             self.refresh()
-            self._restoring_session = True
         self.ensurePolished()
         if self.layout() is not None:
             self.layout().activate()
@@ -1318,6 +1365,8 @@ class NativeMainWindow(MainWindow):
             self._reveal_timer.start(450)
         requested = [self.open_document(path, silent=True) for path in paths]
         def loaded(values, error):
+            if self._closing or self._finalizing_close or not isValid(self):
+                return
             if error:
                 self._restoring_session = False
                 self.tabs.tabBar().set_restoring(False)
@@ -1393,7 +1442,7 @@ class NativeMainWindow(MainWindow):
             finished = False
             def finish(_=None):
                 nonlocal finished
-                if finished:
+                if finished or self._closing or self._finalizing_close or not isValid(self):
                     return
                 if any(not future.done() for future in all_pending):
                     return
@@ -1402,15 +1451,30 @@ class NativeMainWindow(MainWindow):
                 captured = self._begin_surface_crossfade() if was_visible and not self._reveal_pending else None
                 if was_visible:
                     self.setUpdatesEnabled(False)
+                active = None
                 try:
-                    requested_pages = [future.result() for future in requested if future.done() and not future.exception() and future.result()]
+                    live_pages = [page for page in self.pages() if isValid(page)]
+                    live_set = set(live_pages)
+                    requested_pages = [
+                        page for future in requested
+                        if future.done() and not future.exception() and (page := future.result()) in live_set
+                    ]
+                    handoff_page = next(
+                        (
+                            page for key in reversed(self._startup_handoff_paths)
+                            for page in live_pages
+                            if page.path and path_key(page.path) == key
+                        ),
+                        None,
+                    )
+                    self._startup_handoff_paths.clear()
                     ordinal = {path_key(entry["path"]): index for index, entry in enumerate(self._initial_session["documents"])}
-                    ordered = sorted(self.pages(), key=lambda page: ordinal.get(path_key(page.path), 10000) if page.path else 10000)
+                    ordered = sorted(live_pages, key=lambda page: ordinal.get(path_key(page.path), 10000) if page.path else 10000)
                     for index, page in enumerate(ordered):
                         self.tabs.tabBar().moveTab(self.tabs.indexOf(page), index)
-                    active = requested_pages[-1] if requested_pages else next(
-                        (page for page in self.pages() if page.path and path_key(page.path) == path_key(self._initial_session.get("activePath") or "")), None)
-                    if active:
+                    active = handoff_page or (requested_pages[-1] if requested_pages else next(
+                        (page for page in live_pages if page.path and path_key(page.path) == path_key(self._initial_session.get("activePath") or "")), None))
+                    if active and isValid(active):
                         self.tabs.setCurrentWidget(active)
                     self._restoring_session = False
                     self.tabs.tabBar().set_restoring(False)
@@ -1420,8 +1484,8 @@ class NativeMainWindow(MainWindow):
                     if was_visible:
                         self.setUpdatesEnabled(True)
                 self._reveal_window()
-                if active and self.isVisible():
-                    active.active_editor.setFocus()
+                if active and isValid(active) and active in self.pages() and self.isVisible():
+                    self._focus_active_editor(active)
                 if captured:
                     self._finish_surface_crossfade(captured)
                 self.schedule_session()
@@ -1586,11 +1650,19 @@ class NativeMainWindow(MainWindow):
             elif chosen.get("path"):
                 self.open_document(chosen["path"])
 
-    def find(self):
-        self.search_panel.open()
+    def find(self, *, replace: bool = False):
+        page = self.page()
+        if page is None or self._is_composing_focus():
+            return
+        if replace and (getattr(page, "is_preview", False) or page.active_editor.isReadOnly()):
+            replace = False
+        self.search_panel.open(replace=replace)
         self.search_action.setChecked(True)
 
     def toggle_search(self):
+        if self.page() is None:
+            self.search_action.setChecked(False)
+            return
         if self.search_panel.isHidden():
             self.find()
         else:
@@ -1609,6 +1681,7 @@ class NativeMainWindow(MainWindow):
     def cycle_tab(self, delta):
         if self.tabs.count():
             self.tabs.setCurrentIndex((self.tabs.currentIndex() + delta) % self.tabs.count())
+            self._focus_active_editor()
 
     def show_preferences(self, checked=False, *, shortcuts=False):
         self._apply_wheel_zoom()
@@ -1757,7 +1830,9 @@ class NativeMainWindow(MainWindow):
 
     def insert_image(self, page=None, lease=None):
         page = page if isinstance(page, DocumentPage) else self.page()
-        if not page:
+        if not page or getattr(page, "is_preview", False) or page.active_editor.isReadOnly():
+            if lease is not None:
+                lease.release()
             return
         if lease is None:
             lease = page.active_editor.capture_position()
@@ -1768,7 +1843,9 @@ class NativeMainWindow(MainWindow):
 
     def insert_images(self, paths, page=None, lease=None):
         page = page or self.page()
-        if not page:
+        if not page or getattr(page, "is_preview", False) or page.active_editor.isReadOnly():
+            if lease is not None:
+                lease.release()
             return
         editor = page.active_editor
         # QTextCursor tracks edits in the same live document while the worker
@@ -2140,6 +2217,15 @@ class NativeMainWindow(MainWindow):
         if (getattr(self, "_wheel_zoom_target", None) is not None
                 and event.type() in (QEvent.Type.Hide, QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.InputMethod)):
             self._apply_wheel_zoom()
+        if (event.type() == QEvent.Type.ShortcutOverride and isinstance(watched, RichEditor)
+                and event.modifiers() == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+                and not watched.property("mdplus_composing") and not getattr(watched, "_composing", False)):
+            # On Windows international layouts AltGr synthesizes Ctrl+Alt with a
+            # translated printable character distinct from the raw base key.
+            text = event.text()
+            if text and text.isprintable() and text.upper() != QKeySequence(event.key()).toString().upper():
+                event.accept()
+                return True
         if (event.type() == QEvent.Type.KeyPress and isinstance(watched, SourceEditor)
                 and event.modifiers() == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
                 and not watched.property("mdplus_composing")):

@@ -260,14 +260,29 @@ class SearchController(QObject):
         return self.select((self.current + direction) if self.current >= 0 else (0 if direction > 0 else -1))
 
     def _composing(self) -> bool:
-        return bool(self.editor.property("mdplus_composing") or getattr(self.editor, "is_composing", False))
+        return bool(
+            self.editor is not None and (
+                self.editor.property("mdplus_composing")
+                or getattr(self.editor, "_composing", False)
+                or getattr(self.editor, "is_composing", False)
+            )
+        )
+
+    def _unavailable_reason(self) -> str:
+        if self.editor is None:
+            return "no_editor"
+        if self.editor.isReadOnly():
+            return "readonly"
+        if self._composing():
+            return "unavailable"
+        return ""
 
     def _available(self) -> bool:
-        return self.editor is not None and not self.editor.isReadOnly() and not self._composing()
+        return not self._unavailable_reason()
 
     def replace(self, replacement: str, *, all_matches: bool = False) -> ReplaceResult:
-        if not self._available():
-            return ReplaceResult(reason="unavailable")
+        if reason := self._unavailable_reason():
+            return ReplaceResult(reason=reason)
         self.refresh()
         if not self.matches:
             return ReplaceResult()
@@ -430,7 +445,11 @@ class SearchPanel(QWidget):
         if self.query.property("mdplus_composing") or self.replacement.property("mdplus_composing"):
             return
         result = self.controller.replace(self.replacement.text(), all_matches=all_matches)
-        if result.reason == "unavailable":
+        if result.reason == "no_editor":
+            self._set_feedback("当前没有可替换的文稿。")
+        elif result.reason == "readonly":
+            self._set_feedback("只读预览模式下无法替换。")
+        elif result.reason in ("composing", "unavailable"):
             self._set_feedback("当前无法替换，请先完成输入法组字。")
         elif result.reason == "unchanged":
             self._set_feedback("内容相同，无需替换")

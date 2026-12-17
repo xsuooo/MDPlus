@@ -312,6 +312,8 @@ class DocumentPage(QWidget):
         if enabled:
             if self.is_source:
                 self.set_source_mode(False)
+                if self.is_source:
+                    return
             if self.is_preview:
                 return
             self.is_preview = True

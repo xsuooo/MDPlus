@@ -431,6 +431,9 @@ class WorkspacePanel(QScrollArea):
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("筛选文稿…")
         self.filter.setAccessibleName("筛选工作区文稿")
+        from .search import CompositionTracker
+        self._filter_composition = CompositionTracker(self.filter)
+        self.filter.installEventFilter(self._filter_composition)
         self.filter.textChanged.connect(self._render)
         layout.addWidget(self.filter)
         self.tree = QTreeWidget()

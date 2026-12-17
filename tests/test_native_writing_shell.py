@@ -945,6 +945,142 @@ class NativeWritingShellTests(unittest.TestCase):
         self.assertEqual(path_key(self.window.page().path), path_key(target))
         self.assertEqual(self.window.page().rich.textCursor().block().text(), "目标：章节")
 
+    def test_tab_switch_restores_editor_focus(self):
+        first = self.page("First tab\n")
+        second = self.page("Second tab\n")
+        self.window.show()
+        self.window.activateWindow()
+        self.app.processEvents()
+        self.window.tabs.setCurrentWidget(first)
+        self.app.processEvents()
+        self.window.cycle_tab(1)
+        self.app.processEvents()
+        self.assertIs(self.window.page(), second)
+        self.assertIs(self.app.focusWidget(), second.active_editor)
+
+    def test_preview_mode_blocks_image_delete_insert_and_deferred_split_state(self):
+        page = self.page("Preview doc\n")
+        image = QImage(20, 12, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.blue)
+        page.rich.insert_image(image)
+        self.assertEqual(len(page.rich.image_nodes()), 1)
+        self.window.set_editor_mode("preview")
+        self.assertTrue(page.is_preview)
+        self.assertTrue(page.rich.isReadOnly())
+        self.assertFalse(self.window._image_action.isEnabled())
+        # Selecting and attempting to delete or insert an image must be blocked in read-only preview.
+        pos = page.rich.image_nodes()[0]["position"]
+        page.rich.select_images([pos])
+        self.assertFalse(page.rich.delete_selected_images())
+        self.assertEqual(len(page.rich.image_nodes()), 1)
+        self.window.insert_images([image], page)
+        self.window.controller.tasks.flush()
+        self.assertEqual(len(page.rich.image_nodes()), 1)
+        # Deferred opening_body in source mode must not enter split (is_source=True, is_preview=True) state.
+        import threading
+        self.window.set_editor_mode("source")
+        page.opening_body = threading.Event()
+        try:
+            page.set_preview_mode(True)
+            self.assertTrue(page.is_source)
+            self.assertFalse(page.is_preview)
+        finally:
+            page.opening_body = None
+
+    def test_ime_guards_workspace_filter_search_and_welcome_find(self):
+        # Welcome screen (0 tabs): find() / Ctrl+H must not open SearchPanel.
+        self.assertEqual(self.window.tabs.count(), 0)
+        self.window.find(replace=True)
+        self.assertTrue(self.window.search_panel.isHidden())
+        self.assertFalse(self.window.search_action.isChecked())
+        # WorkspacePanel.filter tracks IME preedit so global shortcuts don't fire mid-composition.
+        flt = self.window.workspace_panel.filter
+        QApplication.sendEvent(flt, QInputMethodEvent("zhong", []))
+        self.assertTrue(flt.property("mdplus_composing"))
+        QApplication.sendEvent(flt, QInputMethodEvent())
+        self.assertFalse(flt.property("mdplus_composing"))
+        # Opening Ctrl+H on a live tab syncs search_action checked state.
+        page = self.page("hello world\n")
+        self.window.find(replace=True)
+        self.assertFalse(self.window.search_panel.isHidden())
+        self.assertTrue(self.window.search_action.isChecked())
+        self.window.search_panel.dismiss()
+        self.assertFalse(self.window.search_action.isChecked())
+        # RichEditor composing blocks preview_action toggle and find().
+        page.rich.setFocus()
+        page.rich._composing = True
+        try:
+            self.window.find()
+            self.assertTrue(self.window.search_panel.isHidden())
+            self.window.preview_action.trigger()
+            self.assertFalse(page.is_preview)
+        finally:
+            page.rich._composing = False
+
+    def test_external_changed_never_stacks_modal_prompts(self):
+        path = Path(self.directory.name) / "ext.md"
+        path.write_text("v1\n", encoding="utf-8")
+        fut = self.window.open_document(path)
+        self.window.controller.tasks.flush()
+        page = fut.result()
+        runtime = self.window.controller.runtime(page)
+        runtime.preserve_local = True
+        runtime.detected_revision = "rev-2"
+        disk2 = {"path": str(path), "revision": "rev-2"}
+        disk3 = {"path": str(path), "revision": "rev-3"}
+        calls = []
+
+        def fake_confirm(title, text):
+            calls.append((title, runtime.detected_revision))
+            if len(calls) == 1:
+                # Simulate a second external change arriving while the first modal dialog is open.
+                runtime.detected_revision = "rev-3"
+                self.window.external_changed(page, disk3)
+                # Must be deferred into _background_external, not re-entering confirm synchronously.
+                self.assertEqual(len(calls), 1)
+                self.assertIn(page, self.window._background_external)
+            return False
+
+        with patch.object(self.window, "confirm", side_effect=fake_confirm):
+            self.window.external_changed(page, disk2)
+            self.app.processEvents()
+        self.assertEqual(calls, [("磁盘文稿已改变", "rev-2"), ("磁盘文稿已改变", "rev-3")])
+
+    def test_rich_editor_altgr_translated_character_overrides_formatting_shortcut(self):
+        page = self.page("text\n")
+        # Windows AltGr+8 on German layout emits Ctrl+Alt+Key_8 with text "[".
+        event = QKeyEvent(
+            QEvent.Type.ShortcutOverride,
+            Qt.Key.Key_8,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier,
+            "[",
+        )
+        self.assertTrue(self.window.eventFilter(page.rich, event))
+        self.assertTrue(event.isAccepted())
+        # Regular Ctrl+Alt+8 without translated AltGr glyph must NOT be intercepted.
+        plain_shortcut = QKeyEvent(
+            QEvent.Type.ShortcutOverride,
+            Qt.Key.Key_8,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier,
+            "8",
+        )
+        self.assertFalse(self.window.eventFilter(page.rich, plain_shortcut))
+
+    def test_startup_reveal_unblocks_refresh_and_survives_early_tab_close_or_handoff(self):
+        win = self.window
+        win._restoring_session = True
+        win._reveal_pending = True
+        win._reveal_window()
+        self.assertFalse(win._restoring_session)
+        # Verify handoff path recorded during _restoring_session clears restoring flag.
+        target = Path(self.directory.name) / "handoff.md"
+        target.write_text("# Handoff\n", encoding="utf-8")
+        win._restoring_session = True
+        win.open_paths([target])
+        self.assertFalse(win._restoring_session)
+        win.controller.tasks.flush()
+        self.assertEqual(win.page().title, "handoff.md")
+
 
 if __name__ == "__main__":
     unittest.main()

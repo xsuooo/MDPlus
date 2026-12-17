@@ -562,9 +562,16 @@ class MediaMixin:
         return document
 
     def delete_selected_images(self):
+        if self.isReadOnly():
+            return False
         positions = self.selected_image_positions()
         if not positions:
             return False
+        if hasattr(self, "has_lazy_tables") and self.has_lazy_tables():
+            self.materialize_all_tables()
+            positions = self.selected_image_positions()
+            if not positions:
+                return False
         self._deleted_image_selection = {"positions": positions, "urls": [self._image_format_at(position).name() for position in positions]}
         cursor = QTextCursor(self.document())
         cursor.beginEditBlock()

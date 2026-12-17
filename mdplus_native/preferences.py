@@ -654,7 +654,11 @@ class ShortcutManager(QObject):
 
     def _run(self, action):
         focus = QApplication.focusWidget()
-        if focus and (focus.property("mdplus_composing") or getattr(focus, "is_composing", False)):
+        if focus and (
+            focus.property("mdplus_composing")
+            or getattr(focus, "_composing", False)
+            or getattr(focus, "is_composing", False)
+        ):
             return
         if QApplication.activeModalWidget() is not None:
             return

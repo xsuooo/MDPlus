@@ -6,7 +6,7 @@ from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QRect, QRectF, QSiz
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QTabBar,
+    QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QStackedWidget, QTabBar,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -503,6 +503,11 @@ class DocumentTabs(QWidget):
             self.stack.setCurrentWidget(page)
         self.bar.update_close_buttons()
         self.currentChanged.emit(index)
+        if page and self.isVisible() and QApplication.activeModalWidget() is None:
+            focus = QApplication.focusWidget()
+            keep_aux = focus is not None and isinstance(focus, QLineEdit) and focus.isVisible()
+            if not keep_aux:
+                page.active_editor.setFocus()
 
 
 class PathLabel(QLabel):
