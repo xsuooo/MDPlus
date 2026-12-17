@@ -95,6 +95,7 @@ class NativeBackend:
         self._serial = 0
         self._requests: queue.Queue = queue.Queue()
         self._stderr: deque[bytes] = deque(maxlen=32)
+        self._stderr_lock = threading.Lock()
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
             self._process = subprocess.Popen(
@@ -124,7 +125,8 @@ class NativeBackend:
     def _read_stderr(self) -> None:
         try:
             while block := self._process.stderr.read(1024):
-                self._stderr.append(block)
+                with self._stderr_lock:
+                    self._stderr.append(block)
         except (OSError, ValueError):
             pass
 
@@ -144,7 +146,9 @@ class NativeBackend:
                 self._process.stdin.flush()
                 response = self._process.stdout.readline(MAX_MESSAGE_BYTES + 1)
                 if not response:
-                    details = b"".join(self._stderr).decode("utf-8", "replace").strip()
+                    self._stderr_thread.join(timeout=0.2)
+                    with self._stderr_lock:
+                        details = b"".join(self._stderr).decode("utf-8", "replace").strip()
                     raise NativeBackendError("原生后端已退出" + (f"：{details}" if details else ""))
                 if len(response) > MAX_MESSAGE_BYTES or not response.endswith(b"\n"):
                     raise NativeBackendError("原生后端响应超限或不完整")
@@ -168,11 +172,17 @@ class NativeBackend:
                 )
             self._serial += 1
             serial = self._serial
-            frame = json.dumps(
-                {"id": serial, "command": command, "params": params},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8") + b"\n"
+            try:
+                frame = json.dumps(
+                    {"id": serial, "command": command, "params": params},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8") + b"\n"
+            except (TypeError, ValueError) as error:
+                raise NativeBackendError(
+                    {"code": "INVALID_REQUEST", "message": str(error), "writeState": "unchanged"}
+                ) from error
             if len(frame) > MAX_MESSAGE_BYTES:
                 raise NativeBackendError(
                     {"code": "TOO_LARGE", "message": "请求超过原生传输容量", "writeState": "unchanged"}
@@ -182,8 +192,7 @@ class NativeBackend:
             try:
                 response = responses.get(timeout=self.timeout)
             except queue.Empty:
-                self._failed = True
-                self._terminate()
+                self._fail_transport()
                 raise NativeBackendError(
                     {
                         "code": "BACKEND_TIMEOUT",
@@ -192,24 +201,28 @@ class NativeBackend:
                     }
                 ) from None
             if isinstance(response, Exception):
-                self._failed = True
-                self._terminate()
+                self._fail_transport()
                 if isinstance(response, NativeBackendError):
                     raise response
                 raise NativeBackendError(str(response)) from response
+            if isinstance(response, dict) and response.get("id") is None and "error" in response:
+                raise NativeBackendError(response["error"])
             if not isinstance(response, dict) or response.get("id") != serial:
-                self._failed = True
-                self._terminate()
+                self._fail_transport()
                 raise NativeBackendError("原生后端返回了不匹配的请求回执")
             if "error" in response:
                 raise NativeBackendError(response["error"])
             if "result" not in response:
-                self._failed = True
-                self._terminate()
+                self._fail_transport()
                 raise NativeBackendError("原生后端缺少操作回执")
             return response["result"]
 
     invoke = call
+
+    def _fail_transport(self) -> None:
+        self._failed = True
+        self._requests.put(None)
+        self._terminate()
 
     def _terminate(self) -> None:
         if self._process.poll() is None:

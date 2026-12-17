@@ -551,7 +551,7 @@ class NativeMainWindow(MainWindow):
             objects.schedule_previews = self._schedule_previews
             objects.async_previews = True
         try:
-            apply_editor_preferences(page, self.preferences)
+            apply_editor_preferences(page, self.preferences, allow_font_fallback=True)
         except RuntimeError as error:
             self.show_notice("字体未载入，暂用当前字体", str(error))
 
@@ -1405,7 +1405,7 @@ class NativeMainWindow(MainWindow):
             self._pending_recent.clear()
             self._removed_recent.clear()
             try:
-                apply_preferences(self, self.pages(), self.preferences)
+                apply_preferences(self, self.pages(), self.preferences, allow_font_fallback=True)
             except RuntimeError as font_error:
                 self.show_notice("字体未载入，暂用当前字体", str(font_error))
             self.apply_render_preferences()
@@ -1706,9 +1706,9 @@ class NativeMainWindow(MainWindow):
             self.controller.autosave_enabled = self.preferences["autosave"]
             future = self.persist_settings({
                 "native-preferences": self.preferences, "session-restore-enabled": self.preferences["session_restore"],
-            }) if self._settings_ready else completed(True)
+            })
             def revert_session(done):
-                if not done.result():
+                if done.exception() is not None or not done.result():
                     self.preferences["session_restore"] = previous["session_restore"]
             future.add_done_callback(revert_session)
 

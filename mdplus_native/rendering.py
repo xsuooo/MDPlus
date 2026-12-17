@@ -55,11 +55,12 @@ class RenderedMedia:
     engine: str = ""
     png: bytes | None = None
     ink_template: str | None = None
+    transient: bool = False
 
 
-def _error(message: object, engine: str) -> RenderedMedia:
+def _error(message: object, engine: str, *, transient: bool = False) -> RenderedMedia:
     # Native diagnostics may include large parse context; keep the preview small.
-    return RenderedMedia(error=str(message)[:1800], engine=engine)
+    return RenderedMedia(error=str(message)[:1800], engine=engine, transient=transient)
 
 
 def _local_name(element: ET.Element) -> str:
@@ -924,25 +925,29 @@ class Renderer:
                 raise ValueError("The math worker returned an invalid batch.")
             results = []
             for item in output:
-                if item.get("error"):
-                    results.append(_error(item["error"], MATH_ENGINE))
-                    continue
-                svg, width, height = item["svg"], float(item["width"]), float(item["height"])
-                if (
-                    not svg.startswith("<svg")
-                    or len(svg.encode("utf-8")) > MAX_SVG_BYTES
-                    or not all(math.isfinite(value) and 0 < value <= 32768 for value in (width, height))
-                ):
-                    raise ValueError("The math worker returned invalid SVG dimensions or bytes.")
-                svg, width, height = _fit_math_bounds(svg, width, height)
-                colored = svg.replace("currentColor", "#e6e9ed" if self._theme == "dark" else "#273440")
-                results.append(RenderedMedia(svg=colored, width=width, height=height, engine=MATH_ENGINE, ink_template=svg))
+                try:
+                    if item.get("error"):
+                        results.append(_error(item["error"], MATH_ENGINE))
+                        continue
+                    svg, width, height = item["svg"], float(item["width"]), float(item["height"])
+                    if (
+                        not isinstance(svg, str)
+                        or not svg.startswith("<svg")
+                        or len(svg.encode("utf-8")) > MAX_SVG_BYTES
+                        or not all(math.isfinite(value) and 0 < value <= 32768 for value in (width, height))
+                    ):
+                        raise ValueError("The math worker returned invalid SVG dimensions or bytes.")
+                    svg, width, height = _fit_math_bounds(svg, width, height)
+                    colored = svg.replace("currentColor", "#e6e9ed" if self._theme == "dark" else "#273440")
+                    results.append(RenderedMedia(svg=colored, width=width, height=height, engine=MATH_ENGINE, ink_template=svg))
+                except (ValueError, KeyError, TypeError, ET.ParseError) as item_error:
+                    results.append(_error(item_error, MATH_ENGINE))
             return results
         except subprocess.TimeoutExpired:
             # subprocess.run kills and reaps the finite worker before raising.
-            failure = _error(f"Formula rendering exceeded {self._timeout:g} seconds.", MATH_ENGINE)
+            failure = _error(f"Formula rendering exceeded {self._timeout:g} seconds.", MATH_ENGINE, transient=True)
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
-            failure = _error(error, MATH_ENGINE)
+            failure = _error(error, MATH_ENGINE, transient=True)
         return [failure for _key in keys]
 
     def _diagram(self, source: str) -> RenderedMedia:
@@ -1053,10 +1058,12 @@ class Renderer:
             return RenderedMedia(svg=svg, width=width, height=height, engine=DIAGRAM_ENGINE)
         except Exception as error:
             # Render failures are media-local; callers retain the original source.
-            return _error(getattr(error, "message", str(error)), DIAGRAM_ENGINE)
+            message = getattr(error, "message", str(error))
+            is_transient = "timeout" in message.lower() or "timed out" in message.lower()
+            return _error(message, DIAGRAM_ENGINE, transient=is_transient)
 
     def _remember(self, cache_key, value: RenderedMedia) -> None:
-        if not self._max_entries or self._closed or cache_key in self._cache:
+        if not self._max_entries or self._closed or value.transient or cache_key in self._cache:
             return
         key = cache_key[0]
         byte_count = len(key[1].encode("utf-8")) + len(value.svg.encode("utf-8"))

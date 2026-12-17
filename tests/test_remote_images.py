@@ -175,6 +175,47 @@ class RemoteImageTests(unittest.TestCase):
         with self.assertRaisesRegex(RemoteImageError, "容量"):
             RemoteImages(opener=Opener(svg.encode()), max_decoded=16).resource("https://example.test/a.svg")
 
+    def test_remote_image_failure_cooldown_redirect_deadline_and_library_fast_path(self):
+        from urllib.error import HTTPError
+        from mdplus_native.images import ImageLibrary
+
+        now = [100.0]
+
+        class FailingOpener:
+            def __init__(self):
+                self.calls = 0
+
+            def open(self, request, timeout=None):
+                self.calls += 1
+                raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+        opener = FailingOpener()
+        loader = RemoteImages(opener=opener, clock=lambda: now[0], failure_cooldown=10.0)
+        with self.assertRaisesRegex(RemoteImageError, "404"):
+            loader.resource("https://example.test/missing.png")
+        with self.assertRaisesRegex(RemoteImageError, "404"):
+            loader.resource("https://example.test/missing.png")
+        self.assertEqual(opener.calls, 1)
+        now[0] += 11.0
+        with self.assertRaisesRegex(RemoteImageError, "404"):
+            loader.resource("https://example.test/missing.png")
+        self.assertEqual(opener.calls, 2)
+
+        # Redirect handler must enforce total deadline across hops.
+        handler = _SafeRedirect()
+        req = Request("https://example.test/a")
+        req._mdplus_clock = lambda: now[0]
+        req._mdplus_deadline = now[0] - 0.1
+        with self.assertRaises(TimeoutError):
+            handler.redirect_request(req, None, 302, "", {}, "https://example.test/b")
+
+        # ImageLibrary.display_resources must recognize mdplus-image tokens of loaded remote URLs.
+        lib = ImageLibrary(backend=None, identity="test-fast")
+        token = lib.resolve_token("https://example.test/ok.png", None)
+        with patch("mdplus_native.images.source_tools", side_effect=AssertionError("fast-path must not invoke Node")):
+            res, errs, rem = lib.display_resources("![r](https://example.test/ok.png)\n", None, available={token}, live_urls=[token])
+        self.assertEqual((res, errs, rem), ({}, [], []))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -70,7 +70,19 @@ class _SafeRedirect(HTTPRedirectHandler):
     max_redirections = 5
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return super().redirect_request(req, fp, code, msg, headers, normalize_url(newurl))
+        clock = getattr(req, "_mdplus_clock", None)
+        deadline = getattr(req, "_mdplus_deadline", None)
+        cancelled = getattr(req, "_mdplus_cancelled", None)
+        if cancelled is not None and cancelled.is_set():
+            raise CancelledError()
+        if clock is not None and deadline is not None and clock() >= deadline:
+            raise TimeoutError()
+        next_req = super().redirect_request(req, fp, code, msg, headers, normalize_url(newurl))
+        if next_req is not None:
+            next_req._mdplus_clock = clock
+            next_req._mdplus_deadline = deadline
+            next_req._mdplus_cancelled = cancelled
+        return next_req
 
 
 def _css_references(value: str):
@@ -173,7 +185,7 @@ class RemoteImages:
     def __init__(
         self, *, opener=None, timeout: float = 8.0, max_download: int = MAX_DOWNLOAD_BYTES,
         max_decoded: int = MAX_DECODED_BYTES, cache_bytes: int = MAX_CACHE_BYTES,
-        cache_entries: int = MAX_CACHE_ENTRIES, clock=time.monotonic,
+        cache_entries: int = MAX_CACHE_ENTRIES, clock=time.monotonic, failure_cooldown: float = 0.0,
     ):
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be positive and finite")
@@ -183,13 +195,22 @@ class RemoteImages:
         self.timeout, self.clock = timeout, clock
         self.max_download, self.max_decoded = max_download, max_decoded
         self.cache_bytes, self.cache_entries = cache_bytes, cache_entries
+        self.failure_cooldown = max(0.0, float(failure_cooldown))
         self._cache: OrderedDict[str, str] = OrderedDict()
+        self._failed: OrderedDict[str, tuple[float, str]] = OrderedDict()
         self._cache_size = 0
         self._lock = threading.Lock()
+
+    def clear_failures(self) -> None:
+        with self._lock:
+            self._failed.clear()
 
     def _download(self, url: str, cancelled=None) -> bytes:
         deadline = self.clock() + self.timeout
         request = Request(url, headers={"User-Agent": "MDPlusNative/1", "Accept": "image/*", "Accept-Encoding": "identity"})
+        request._mdplus_clock = self.clock
+        request._mdplus_deadline = deadline
+        request._mdplus_cancelled = cancelled
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
                 # The standard opener checks every hop; custom openers must also
@@ -209,13 +230,26 @@ class RemoteImages:
                         raise RemoteImageError("远程图片长度无效") from error
                     if length < 0 or length > self.max_download:
                         raise RemoteImageError("远程图片超过文件容量限制")
+                raw_fp = getattr(response, "fp", None)
+                raw_sock = getattr(getattr(raw_fp, "raw", None), "_sock", None)
                 chunks, total = [], 0
                 read = getattr(response, "read1", response.read)
                 while True:
                     if cancelled is not None and cancelled.is_set():
+                        if raw_sock is not None:
+                            try:
+                                raw_sock.close()
+                            except OSError:
+                                pass
                         raise CancelledError()
-                    if self.clock() >= deadline:
+                    remaining = deadline - self.clock()
+                    if remaining <= 0:
                         raise TimeoutError()
+                    if raw_sock is not None:
+                        try:
+                            raw_sock.settimeout(max(0.05, remaining))
+                        except OSError:
+                            pass
                     chunk = read(min(64 * 1024, self.max_download - total + 1))
                     if self.clock() >= deadline:
                         raise TimeoutError()
@@ -226,7 +260,7 @@ class RemoteImages:
                         raise RemoteImageError("远程图片超过文件容量限制")
                     chunks.append(chunk)
                 return b"".join(chunks)
-        except RemoteImageError:
+        except (RemoteImageError, CancelledError):
             raise
         except (TimeoutError, socket.timeout) as error:
             raise RemoteImageError("远程图片加载超时") from error
@@ -248,12 +282,28 @@ class RemoteImages:
             if encoded is not None:
                 self._cache.move_to_end(key)
                 return {"mime": "image/png", "dataBase64": encoded}
-        data = self._download(key, cancelled)
-        if cancelled is not None and cancelled.is_set():
-            raise CancelledError()
-        png, _ = _raster(data, self.max_download, self.max_decoded)
+            if self.failure_cooldown > 0:
+                failed = self._failed.get(key)
+                if failed is not None:
+                    if failed[0] > self.clock():
+                        raise RemoteImageError(failed[1])
+                    self._failed.pop(key, None)
+        try:
+            data = self._download(key, cancelled)
+            if cancelled is not None and cancelled.is_set():
+                raise CancelledError()
+            png, _ = _raster(data, self.max_download, self.max_decoded)
+        except RemoteImageError as error:
+            if self.failure_cooldown > 0:
+                with self._lock:
+                    self._failed[key] = (self.clock() + self.failure_cooldown, str(error))
+                    self._failed.move_to_end(key)
+                    while len(self._failed) > 64:
+                        self._failed.popitem(last=False)
+            raise
         encoded = base64.b64encode(png).decode("ascii")
         with self._lock:
+            self._failed.pop(key, None)
             if self.cache_entries and len(encoded) <= self.cache_bytes:
                 previous = self._cache.pop(key, None)
                 self._cache_size -= len(previous) if previous is not None else 0
@@ -273,6 +323,6 @@ def resource(url: str, *, cancelled=None) -> dict[str, str]:
     global _shared
     with _shared_lock:
         if _shared is None:
-            _shared = RemoteImages()
+            _shared = RemoteImages(failure_cooldown=15.0)
         images = _shared
     return images.resource(url, cancelled=cancelled)

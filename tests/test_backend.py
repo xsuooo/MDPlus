@@ -176,6 +176,14 @@ class NativeBackendTests(unittest.TestCase):
         self.assertEqual(subsequent.exception.code, "BACKEND_CLOSED")
         self.assertFalse(path.exists())
 
+    def test_invalid_nan_request_preserves_live_backend_process(self):
+        with self.assertRaises(NativeBackendError) as caught:
+            self.backend.call("capabilities", bad=float("nan"))
+        self.assertEqual(caught.exception.code, "INVALID_REQUEST")
+        # Shared Rust core process must stay healthy for subsequent operations.
+        caps = self.backend.call("capabilities")
+        self.assertIn("commands", caps)
+
 
 if __name__ == "__main__":
     unittest.main()

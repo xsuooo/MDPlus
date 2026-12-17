@@ -702,6 +702,7 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
                         scroll_bar.setValue(min(scroll_bar.maximum(), scroll_y))
 
     def selectAll(self):  # noqa: N802
+        self.clear_image_selection()
         if self.has_lazy_tables():
             self.materialize_all_tables()
         super().selectAll()
@@ -1639,6 +1640,19 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
         text = event.text()
         printable = (bool(text) and (text[0].isprintable() or text[0] == "\t") and not event.modifiers() &
                      (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+        if (
+            self._selected_images
+            and not self._composing
+            and (
+                printable
+                or event.key() in (
+                    Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+                    Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                    Qt.Key.Key_Return, Qt.Key.Key_Enter,
+                )
+            )
+        ):
+            self.clear_image_selection()
         if not self.isReadOnly() and self.has_lazy_tables() and (
             printable or event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace, Qt.Key.Key_Return, Qt.Key.Key_Enter)
         ):

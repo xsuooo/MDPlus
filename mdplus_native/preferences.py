@@ -417,18 +417,40 @@ def apply_window_appearance(window, settings):
     window._window_appearance.apply(settings, getattr(window, "effective_material", "solid"))
 
 
+def _dialog_palette(settings) -> QPalette:
+    background, paper, text, accent, selection, _border, chrome, _, _muted, _ = palette_for(settings)
+    palette = QPalette()
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
+        palette.setColor(group, QPalette.ColorRole.Window, QColor(paper))
+        palette.setColor(group, QPalette.ColorRole.WindowText, QColor(text))
+        palette.setColor(group, QPalette.ColorRole.Base, QColor(chrome))
+        palette.setColor(group, QPalette.ColorRole.AlternateBase, QColor(background))
+        palette.setColor(group, QPalette.ColorRole.Text, QColor(text))
+        palette.setColor(group, QPalette.ColorRole.Button, QColor(chrome))
+        palette.setColor(group, QPalette.ColorRole.ButtonText, QColor(text))
+        palette.setColor(group, QPalette.ColorRole.Highlight, QColor(selection))
+        palette.setColor(group, QPalette.ColorRole.HighlightedText, QColor(text))
+        palette.setColor(group, QPalette.ColorRole.Link, QColor(accent))
+    return palette
+
+
 def preference_stylesheet(settings):
     background, paper, text, accent, selection, border, chrome, _, muted, _ = palette_for(settings)
     return f"""
-QDialog#preferences, QWidget#preferencePage, QScrollArea#preferenceScroll {{ background:{paper}; border:0; }}
+QDialog#preferences, QWidget#preferencePage, QScrollArea#preferenceScroll {{ background:{paper}; color:{text}; border:0; }}
+QDialog#preferences QLabel, QDialog#preferences QCheckBox {{ color:{text}; }}
 QTabWidget#preferenceTabs::pane {{ background:{paper}; border:0; border-top:1px solid {border}; }}
 QTabWidget#preferenceTabs QTabBar::tab {{ background:transparent; color:{muted}; padding:8px 16px; border-bottom:2px solid transparent; }}
 QTabWidget#preferenceTabs QTabBar::tab:selected {{ color:{accent}; border-bottom-color:{accent}; font-weight:600; }}
 QDialog#preferences QLabel#sectionTitle {{ font-size:15px; font-weight:600; color:{text}; }}
 QDialog#preferences QLabel#materialHint {{ color:{muted}; font-size:12px; }}
 QDialog#preferences QComboBox, QDialog#preferences QSpinBox, QDialog#preferences QKeySequenceEdit {{
-    background:{chrome}; border:1px solid {border}; border-radius:7px; padding:5px 10px; min-height:21px;
+    background:{chrome}; color:{text}; border:1px solid {border}; border-radius:7px; padding:5px 10px; min-height:21px;
 }}
+QDialog#preferences QListWidget {{
+    background:{chrome}; color:{text}; border:1px solid {border}; border-radius:7px; padding:4px;
+}}
+QDialog#preferences QListWidget::item:selected {{ background:{selection}; color:{text}; }}
 QDialog#preferences QComboBox {{ padding-right:30px; }}
 QDialog#preferences QComboBox::drop-down {{ background:transparent; border:0; width:28px; }}
 QDialog#preferences QComboBox::down-arrow {{ image:none; width:0; height:0; }}
@@ -440,9 +462,10 @@ QDialog#preferences QComboBox QAbstractItemView {{ background:{paper}; color:{te
 QToolButton#materialChoice {{ background:{chrome}; border:1px solid {border}; border-radius:8px; padding:5px; color:{text}; }}
 QToolButton#materialChoice:hover, QToolButton#zoomStep:hover {{ background:{selection}; }}
 QToolButton#materialChoice:checked, QToolButton#materialChoice:focus {{ background:{selection}; border:1px solid {accent}; color:{accent}; }}
-QToolButton#zoomStep {{ background:{chrome}; border:1px solid {border}; border-radius:7px; padding:0; font-size:17px; }}
+QToolButton#zoomStep {{ background:{chrome}; color:{text}; border:1px solid {border}; border-radius:7px; padding:0; font-size:17px; }}
 QToolButton#zoomStep:focus {{ border-color:{accent}; }}
-QDialog#preferences QPushButton {{ min-width:58px; min-height:20px; padding:6px 12px; border-radius:7px; }}
+QDialog#preferences QPushButton {{ background:{chrome}; color:{text}; border:1px solid {border}; min-width:58px; min-height:20px; padding:6px 12px; border-radius:7px; }}
+QDialog#preferences QPushButton:hover {{ background:{selection}; }}
 QDialog#preferences QPushButton#applySettings {{ background:{accent}; border-color:{accent}; color:{paper}; font-weight:600; }}
 QDialog#preferences QPushButton#applySettings:focus {{ border:2px solid {text}; padding:5px 11px; }}
 """
@@ -512,9 +535,15 @@ class _WidthAdapter(QObject):
         return False
 
 
-def apply_editor_preferences(page, settings: dict):
+def apply_editor_preferences(page, settings: dict, *, allow_font_fallback: bool = False):
     p = sanitize_preferences(settings)
-    ensure_selected_fonts(p["body_font"], p["code_font"])
+    font_error = None
+    try:
+        ensure_selected_fonts(p["body_font"], p["code_font"])
+    except RuntimeError as error:
+        if not allow_font_fallback:
+            raise
+        font_error = error
     for editor in (page.rich, page.source):
         view = _capture_view(editor)
         _apply_typography(editor, p)
@@ -524,6 +553,8 @@ def apply_editor_preferences(page, settings: dict):
     if hasattr(page.source, "set_source_theme"):
         colors = palette_for(p)
         page.source.set_source_theme(p["theme"] == "dark", colors.accent, colors.muted, colors.success, colors.chrome)
+    if font_error is not None:
+        raise font_error
 
 
 def _apply_typography(editor, p):
@@ -569,7 +600,7 @@ def _apply_typography(editor, p):
             document.setLayoutEnabled(True)
 
 
-def apply_preferences(window, pages, settings: dict, *, previous=None):
+def apply_preferences(window, pages, settings: dict, *, previous=None, allow_font_fallback: bool = False):
     p = sanitize_preferences(settings)
     applied = getattr(window, "_applied_preferences", {})
     if previous is None:
@@ -586,9 +617,15 @@ def apply_preferences(window, pages, settings: dict, *, previous=None):
                     adapter.pending = p
                 else:
                     views.append(_capture_view(editor))
+    font_error = None
     if changed & {"body_font", "code_font"}:
-        ensure_selected_fonts(p["body_font"], p["code_font"])
-    if "body_font" in changed:
+        try:
+            ensure_selected_fonts(p["body_font"], p["code_font"])
+        except RuntimeError as error:
+            if not allow_font_fallback:
+                raise
+            font_error = error
+    if "body_font" in changed and font_error is None:
         ui_font = QFont(QApplication.font())
         ui_font.setFamilies(BODY_FONTS[p["body_font"]][1])
         if QApplication.font() != ui_font:
@@ -610,7 +647,9 @@ def apply_preferences(window, pages, settings: dict, *, previous=None):
             if hasattr(page.source, "set_source_theme"):
                 page.source.set_source_theme(p["theme"] == "dark", colors.accent, colors.muted, colors.success, colors.chrome)
     _restore_views(views)
-    window._applied_preferences = {**applied, **{key: p[key] for key in changed}}
+    window._applied_preferences = {**applied, **{key: p[key] for key in changed if not (font_error and key in {"body_font", "code_font"})}}
+    if font_error is not None:
+        raise font_error
     return p
 
 
@@ -818,6 +857,7 @@ class PreferencesDialog(QDialog):
             self.fields[key].currentIndexChanged.connect(self._preview_dialog_palette)
         self.actions.currentIndexChanged.connect(self._refresh_bindings)
         self._refresh_bindings()
+        self._preview_dialog_palette()
         controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         primary = controls.button(QDialogButtonBox.StandardButton.Save)
         primary.setText("保存设置")
@@ -829,7 +869,9 @@ class PreferencesDialog(QDialog):
 
     def _preview_dialog_palette(self, *_args):
         preview = {**self._settings, "theme": self.fields["theme"].currentData(), "appearance": self.fields["appearance"].currentData()}
+        self.setPalette(_dialog_palette(preview))
         self.setStyleSheet(preference_stylesheet(preview))
+        self.update()
 
     def _refresh_bindings(self, *args):
         self.binding_list.clear()

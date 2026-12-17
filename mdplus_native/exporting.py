@@ -36,7 +36,7 @@ from .editor import (
     document_markdown, special_nodes,
 )
 from .fonts import BODY_FONTS, CODE_FONTS, ensure_selected_fonts
-from .media import EditorImageLayout
+from .media import EditorImageLayout, decode_image_bytes
 from .paths import APPLICATION_CONFIG, FONT_CACHE_ROOT, REPOSITORY_ROOT
 
 
@@ -134,7 +134,7 @@ def _snapshot_contents(editor, original, document, owned_document):
     for name in images:
         resource = original.resource(QTextDocument.ResourceType.ImageResource, QUrl(name))
         if isinstance(resource, QByteArray):
-            resource = QImage.fromData(resource)
+            resource = decode_image_bytes(resource)
         if not isinstance(resource, QImage) or resource.isNull():
             raise ValueError(f"图片不可用，导出已停止：{name}")
         pixels = resource if owned_document else resource.copy()

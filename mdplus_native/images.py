@@ -270,10 +270,20 @@ class ImageLibrary:
             self.aliases[("", token)] = asset
         return asset
 
+    def _is_remote_url(self, url: str) -> bool:
+        if url.lower().startswith(("http:", "https:")):
+            return True
+        if url.startswith("mdplus-image:"):
+            with self._lock:
+                source = self._token_sources.get(url)
+            if source is not None:
+                return source[0].lower().startswith(("http:", "https:"))
+        return False
+
     def display_resources(self, markdown, document_path, *, strict_local=False, available=(), live_urls=None):
         """Prepare local bytes and identify remote previews for a separate worker."""
         if (not strict_local and live_urls is not None
-                and all(url in available and (url.lower().startswith(("http:", "https:"))
+                and all(url in available and (self._is_remote_url(url)
                                               or self.has_stashed(url, document_path))
                         for url in live_urls)):
             return {}, [], []

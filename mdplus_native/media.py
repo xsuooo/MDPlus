@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 import re
 import weakref
@@ -15,7 +16,12 @@ from PySide6.QtWidgets import (
 )
 
 from . import semantic
+from .paths import APPLICATION_CONFIG
 from .svg import NativeSvgRenderer
+
+MAX_DECODED_IMAGE_BYTES = int(
+    json.loads(APPLICATION_CONFIG.read_text(encoding="utf-8"))["limits"]["imageMemoryBytes"]
+)
 
 
 def png_bytes(image: QImage) -> bytes:
@@ -31,6 +37,34 @@ def natural_key(value):
     return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", str(value))]
 
 
+def decode_image_bytes(data, *, prefer_encoded: bool = False):
+    """Validate decoded image byte budget via QImageReader before allocating pixels."""
+    raw = data if isinstance(data, QByteArray) else QByteArray(data)
+    if raw.isEmpty():
+        return None
+    buffer = QBuffer(raw)
+    if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+        return None
+    reader = QImageReader(buffer)
+    size = reader.size()
+    if size.isValid():
+        if size.width() <= 0 or size.height() <= 0:
+            return None
+        estimated = size.width() * size.height() * 4
+        if estimated > MAX_DECODED_IMAGE_BYTES:
+            return None
+        if prefer_encoded and estimated >= 4 * 1024 * 1024 and raw.size() < estimated:
+            if reader.canRead():
+                return EncodedImage(raw, size)
+            return None
+    image = reader.read()
+    if image.isNull() or image.sizeInBytes() > MAX_DECODED_IMAGE_BYTES:
+        return None
+    if prefer_encoded and image.sizeInBytes() >= 4 * 1024 * 1024 and raw.size() < image.sizeInBytes():
+        return EncodedImage(raw, image.size())
+    return image
+
+
 class EncodedImage:
     """Keep original bytes and at most one screen-sized raster for a large image."""
 
@@ -41,13 +75,7 @@ class EncodedImage:
 
     @staticmethod
     def from_bytes(data):
-        image = QImage.fromData(data)
-        if image.isNull():
-            return None
-        # For small images Qt's shared decoded pixels are cheaper to reuse.
-        if image.sizeInBytes() >= 4 * 1024 * 1024 and len(data) < image.sizeInBytes():
-            return EncodedImage(data, image.size())
-        return image
+        return decode_image_bytes(data, prefer_encoded=True)
 
     def for_screen(self, pixels):
         size = self.size.scaled(pixels.expandedTo(QSize(1, 1)), Qt.AspectRatioMode.KeepAspectRatio)
@@ -131,6 +159,11 @@ class EditorImageLayout(QPyTextObject):
             for prop, padding in ((QTextFormat.Property.TableCellLeftPadding, cell_format.leftPadding()),
                                   (QTextFormat.Property.TableCellRightPadding, cell_format.rightPadding())):
                 available -= padding if cell_format.hasProperty(prop) else table_format.cellPadding()
+        block = document.findBlock(position)
+        if block.isValid():
+            bf = block.blockFormat()
+            list_indent = block.textList().format().indent() if block.textList() is not None else 0
+            available -= bf.leftMargin() + bf.rightMargin() + (bf.indent() + list_indent) * document.indentWidth()
         if size.width() > max(1, available):
             size *= max(1, available) / size.width()
         return size
@@ -425,12 +458,14 @@ class MediaMixin:
     def _image_resource(self, url):
         stored = self._known_image_resources.get(url)
         if isinstance(stored, EncodedImage):
-            return QImage.fromData(stored.data)
+            return decode_image_bytes(stored.data)
         image = self.document().resource(QTextDocument.ResourceType.ImageResource, QUrl(url))
         if isinstance(image, QByteArray):
-            image = QImage.fromData(image)
+            image = decode_image_bytes(image)
         if not isinstance(image, QImage) or image.isNull():
             image = self._known_image_resources.get(url)
+            if isinstance(image, EncodedImage):
+                image = decode_image_bytes(image.data)
         if isinstance(image, QImage) and not image.isNull():
             self._known_image_resources[url] = image
             return image
@@ -447,8 +482,9 @@ class MediaMixin:
             for url, image in self._known_image_resources.items():
                 if url not in records:
                     if isinstance(image, EncodedImage):
-                        image = QImage.fromData(image.data)
-                    records[url] = {"url": url, "image": image, "bytes": png_bytes(image), "mime": "image/png", "position": None}
+                        image = decode_image_bytes(image.data)
+                    if image is not None and not image.isNull():
+                        records[url] = {"url": url, "image": image, "bytes": png_bytes(image), "mime": "image/png", "position": None}
         return list(records.values())
 
     def rewrite_image_urls(self, mapping):
@@ -520,8 +556,12 @@ class MediaMixin:
         return {"inserted": inserted, "errors": failures, "cancelled": False}
 
     def selected_image_positions(self):
-        return sorted({cursor.selectionStart() for cursor in self._selected_images
-                       if self._image_format_at(cursor.selectionStart()) is not None})
+        return sorted({
+            cursor.selectionStart() for cursor in self._selected_images
+            if cursor.hasSelection()
+            and cursor.selectionEnd() - cursor.selectionStart() == 1
+            and self._image_format_at(cursor.selectionStart()) is not None
+        })
 
     def select_images(self, positions, *, additive=False):
         selected = set(self.selected_image_positions()) if additive else set()
@@ -664,15 +704,16 @@ class MediaMixin:
         point = event.position().toPoint()
         position = self.image_at_point(point)
         if position is not None:
+            selected_positions = self.selected_image_positions()
             if event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier):
-                selected = set(self.selected_image_positions())
+                selected = set(selected_positions)
                 if position in selected:
                     selected.remove(position)
                 else:
                     selected.add(position)
                 self.select_images(selected)
-            elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and self._selected_images:
-                anchor = self.selected_image_positions()[0]
+            elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and selected_positions:
+                anchor = selected_positions[0]
                 cursor = QTextCursor(self.document())
                 cursor.setPosition(min(anchor, position))
                 cursor.setPosition(max(anchor, position) + 1, QTextCursor.MoveMode.KeepAnchor)
@@ -769,6 +810,8 @@ class MediaMixin:
             self.select_images(self._marquee_saved)
         elif self._marquee_active and self._marquee_before is not None:
             self.setTextCursor(self._marquee_before)
+        elif not active and not cancel and self._marquee_origin is not None:
+            self.clear_image_selection()
         self._marquee_origin = None
         self._marquee_before = None
         self._marquee_last = None

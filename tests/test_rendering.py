@@ -190,6 +190,40 @@ class NativeRenderingTests(unittest.TestCase):
             renderer.render("math", "x")
         renderer.close()
 
+    def test_math_batch_isolates_invalid_item_and_skips_caching_transient_timeouts(self):
+        import json as _json
+        import subprocess as _sub
+
+        good_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10" width="20" height="10"><rect width="20" height="10"/></svg>'
+        fake_stdout = _json.dumps([
+            {"svg": good_svg, "width": 20, "height": 10},
+            {"svg": "<svg>broken-unclosed", "width": 20, "height": 10},
+        ]).encode("utf-8")
+        completed = _sub.CompletedProcess(["node"], 0, stdout=fake_stdout, stderr=b"")
+        with Renderer() as renderer:
+            with patch("mdplus_native.rendering.subprocess.run", return_value=completed):
+                results = renderer.render_many([("math", "a+b", False), ("math", "bad+svg", False)])
+            self.assertIsNone(results[0].error)
+            self.assertIsNotNone(results[1].error)
+
+            # Transient timeout errors must NOT be permanently cached.
+            calls = []
+            def flaky(*args, **kwargs):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise _sub.TimeoutExpired(cmd="node", timeout=1)
+                return _sub.CompletedProcess(
+                    ["node"], 0,
+                    stdout=_json.dumps([{"svg": good_svg, "width": 20, "height": 10}]).encode("utf-8"),
+                    stderr=b"",
+                )
+            with patch("mdplus_native.rendering.subprocess.run", side_effect=flaky):
+                first = renderer.render("math", "transient_test", False)
+                second = renderer.render("math", "transient_test", False)
+            self.assertIsNotNone(first.error)
+            self.assertIsNone(second.error)
+            self.assertEqual(len(calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

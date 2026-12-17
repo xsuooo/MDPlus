@@ -250,6 +250,33 @@ class PreferenceTests(unittest.TestCase):
         self.assertGreaterEqual(editor.viewportMargins().left(), grown_gutter)
         window.deleteLater()
 
+    def test_preferences_live_preview_updates_dialog_palette_and_font_fallback_applies_theme(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PySide6.QtGui import QPalette
+        from mdplus_native.editor import RichEditor
+        from mdplus_native.source_editor import SourceEditor
+
+        dialog = PreferencesDialog({"theme": "light", "appearance": "folio"})
+        light_text = dialog.palette().color(QPalette.ColorRole.Text).name()
+        dialog.fields["theme"].setCurrentIndex(dialog.fields["theme"].findData("dark"))
+        dark_text = dialog.palette().color(QPalette.ColorRole.Text).name()
+        self.assertNotEqual(light_text, dark_text)
+        self.assertIn("QDialog#preferences QListWidget", dialog.styleSheet())
+        dialog.deleteLater()
+
+        window = QMainWindow()
+        rich = RichEditor(window)
+        source = SourceEditor(window)
+        page = SimpleNamespace(rich=rich, source=source)
+        with patch("mdplus_native.preferences.ensure_selected_fonts", side_effect=RuntimeError("missing font")):
+            with self.assertRaisesRegex(RuntimeError, "missing font"):
+                apply_preferences(window, [page], {"theme": "dark", "zoom": 130, "body_font": "wenkai"}, allow_font_fallback=True)
+        # Non-font preferences (theme, zoom) must still have been applied despite font fallback error.
+        self.assertEqual(rich.property("mdplus_zoom"), 130)
+        self.assertTrue(rich.code_highlighter.dark or getattr(rich, "_pending_code_theme", (False,))[0])
+        window.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

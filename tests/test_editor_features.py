@@ -1526,6 +1526,56 @@ class EditorFeatureTests(unittest.TestCase):
         self.assertEqual(self.editor.textCursor().block().text(), "row064")
         self.assertNotIn("|  |  |", self.editor.markdown())
 
+    def test_image_selection_clears_on_select_all_typing_and_shift_click_survives_stale_cursor(self):
+        self.editor.set_markdown("hello\n\nworld\n")
+        image = QImage(20, 12, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.blue)
+        cur = self.editor.document().find("hello")
+        cur.setPosition(cur.selectionEnd())
+        self.editor.setTextCursor(cur)
+        self.editor.insert_image(image)
+        pos = self.editor.image_nodes()[0]["position"]
+        self.editor.select_images([pos])
+        self.assertEqual(self.editor.selected_image_positions(), [pos])
+        # selectAll() must clear stale image selection so Ctrl+C copies text instead of just the image.
+        self.editor.selectAll()
+        self.assertEqual(self.editor.selected_image_positions(), [])
+        # Typing also clears image selection so Backspace edits text instead of deleting an off-screen image.
+        self.editor.select_images([pos])
+        end_cur = QTextCursor(self.editor.document())
+        end_cur.movePosition(QTextCursor.MoveOperation.End)
+        self.editor.setTextCursor(end_cur)
+        QTest.keyClicks(self.editor, "X")
+        self.assertEqual(self.editor.selected_image_positions(), [])
+        # Collapsed cursor in _selected_images must not falsely select an image or crash Shift+Click.
+        stale = QTextCursor(self.editor.document())
+        stale.setPosition(pos)
+        self.editor._selected_images = [stale]
+        self.assertEqual(self.editor.selected_image_positions(), [])
+
+    def test_image_layout_in_list_and_blockquote_subtracts_indent_and_rejects_oversized_decode(self):
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QImageReader
+        from mdplus_native.media import MAX_DECODED_IMAGE_BYTES, decode_image_bytes
+
+        self.editor.set_markdown("- - item\n")
+        self.editor.document().setTextWidth(600)
+        image = QImage(600, 300, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.red)
+        cur = self.editor.document().find("item")
+        cur.setPosition(cur.selectionEnd())
+        self.editor.setTextCursor(cur)
+        self.editor.insert_image(image)
+        node = self.editor.image_nodes()[0]
+        fitted = self.editor.image_layout.intrinsicSize(self.editor.document(), node["position"], node["format"])
+        # Nested list indent must shrink fitted width strictly below raw textWidth - 2*margin.
+        self.assertLess(fitted.width(), 600 - 2 * self.editor.document().documentMargin() - 20)
+        # Decompression-bomb dimensions exceeding imageMemoryBytes must be rejected before reader.read().
+        with patch.object(QImageReader, "size", return_value=QSize(20000, 20000)), \
+             patch.object(QImageReader, "read", side_effect=AssertionError("must not decode oversized image")):
+            self.assertIsNone(decode_image_bytes(b"fake-png-header"))
+        self.assertGreater(20000 * 20000 * 4, MAX_DECODED_IMAGE_BYTES)
+
 
 if __name__ == "__main__":
     unittest.main()
