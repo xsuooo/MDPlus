@@ -303,11 +303,18 @@ class WritingKeysMixin:
                 return True
             after_band = self.document().findBlock(bands[-1].lastPosition() + 1)
             lazy_id = after_band.blockFormat().property(semantic.TABLE_LAZY_PLACEHOLDER) if after_band.isValid() else None
-            if lazy_id and hasattr(self, "materialize_lazy_band") and self.materialize_lazy_band(lazy_id, max_bands=2):
-                bands, band_index = semantic.table_bands(self.document(), table)
-                if band_index + 1 < len(bands):
-                    self.setTextCursor(bands[band_index + 1].cellAt(0, 0).firstCursorPosition())
-                    return True
+            if lazy_id:
+                materialized = bool(
+                    hasattr(self, "materialize_lazy_band") and self.materialize_lazy_band(lazy_id, max_bands=2)
+                )
+                if not materialized and hasattr(self, "materialize_all_tables"):
+                    materialized = bool(self.materialize_all_tables())
+                if materialized:
+                    bands, band_index = semantic.table_bands(self.document(), table)
+                    if band_index + 1 < len(bands):
+                        self.setTextCursor(bands[band_index + 1].cellAt(0, 0).firstCursorPosition())
+                        return True
+                return True
             row_offset = sum(b.rows() for b in bands[:band_index])
             cursor.beginEditBlock()
             row = table.rows()
@@ -342,7 +349,7 @@ class WritingKeysMixin:
             if level:
                 self.set_heading(level - 1)
                 return True
-            if _list_metadata(cursor.block()) is not None:
+            if key == Qt.Key.Key_Backspace and _list_metadata(cursor.block()) is not None:
                 return self._list_backspace()
         if key not in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or not (plain or control):
             return False

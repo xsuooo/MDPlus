@@ -1454,6 +1454,78 @@ class EditorFeatureTests(unittest.TestCase):
         undone = self.editor.markdown()
         self.assertIn("| row229 | val229 |", undone)
 
+    def test_nested_inline_link_and_formatted_inline_code_serialize_intact(self):
+        source = "See [Click **here** now](https://example.com) and **`code`** with *`it`*.\n"
+        self.editor.set_markdown(source)
+        # Edit an adjacent character to force full inline_markdown serialization of the paragraph.
+        cur = self.editor.document().find("See")
+        cur.setPosition(cur.selectionStart())
+        cur.insertText("X")
+        serialized = self.editor.markdown()
+        self.assertIn("[Click **here** now](https://example.com)", serialized)
+        self.assertIn("**`code`**", serialized)
+        self.assertIn("*`it`*", serialized)
+
+    def test_code_card_horizontal_scroll_returns_left_on_home(self):
+        long_line = "x = " + ("abcdef0123456789" * 20)
+        self.editor.resize(480, 320)
+        self.editor.show()
+        self.editor.set_markdown(f"```python\n{long_line}\nshort\n```\n")
+        self.app.processEvents()
+        code_block = self.editor.document().find("abcdef0123456789").block()
+        self.editor.viewport().repaint()
+        self.app.processEvents()
+        card = self.editor.code_cards.controls[0]
+        card.toggle_wrap(scroll=True)
+        self.app.processEvents()
+        # Move caret to end of long line -> scrolls right.
+        end_cur = QTextCursor(code_block)
+        end_cur.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        self.editor.setTextCursor(end_cur)
+        self.editor.viewport().repaint()
+        self.app.processEvents()
+        self.assertGreater(code_block.userData().offset, 0)
+        # Move caret to start of line (Home) -> must scroll back to offset 0.
+        home_cur = QTextCursor(code_block)
+        self.editor.setTextCursor(home_cur)
+        self.editor.viewport().repaint()
+        self.app.processEvents()
+        self.assertEqual(code_block.userData().offset, 0)
+
+    def test_escape_dismisses_slash_menu_without_reexecuting_on_enter(self):
+        self.editor.resize(600, 320)
+        self.editor.show()
+        self.editor.set_markdown("")
+        QTest.keyClicks(self.editor, "/h")
+        self.editor.writing_tools.update()
+        self.assertTrue(self.editor.writing_tools.slash.isVisible())
+        QTest.keyClick(self.editor, Qt.Key.Key_Escape)
+        self.assertFalse(self.editor.writing_tools.slash.isVisible())
+        QTest.keyClick(self.editor, Qt.Key.Key_Return)
+        self.assertFalse(self.editor.writing_tools.slash.isVisible())
+        self.assertIn("/h", self.editor.markdown())
+        self.assertNotIn("# ", self.editor.markdown())
+
+    def test_lazy_table_tab_and_down_with_undo_history_materialize_without_bogus_row(self):
+        rows = ["| C1 | C2 |", "| --- | --- |"] + [f"| row{i:03d} | val{i:03d} |" for i in range(1, 220)]
+        source = "Intro\n\n" + "\n".join(rows) + "\n"
+        self.editor.set_markdown(source)
+        self.assertTrue(self.editor.has_lazy_tables())
+        # Create an undo entry without materializing lazy tables.
+        intro = self.editor.document().find("Intro")
+        intro.setPosition(intro.selectionEnd())
+        intro.insertText("!")
+        self.assertTrue(self.editor.document().isUndoAvailable())
+        # Move to last cell of Band 1 (row063 / val063) and press Tab: must advance to row064, not insert a blank row.
+        last_loaded = self.editor.document().find("val063")
+        self.assertFalse(last_loaded.isNull())
+        caret = QTextCursor(self.editor.document())
+        caret.setPosition(last_loaded.selectionEnd())
+        self.editor.setTextCursor(caret)
+        QTest.keyClick(self.editor, Qt.Key.Key_Tab)
+        self.assertEqual(self.editor.textCursor().block().text(), "row064")
+        self.assertNotIn("|  |  |", self.editor.markdown())
+
 
 if __name__ == "__main__":
     unittest.main()

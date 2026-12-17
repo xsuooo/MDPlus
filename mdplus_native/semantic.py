@@ -2058,7 +2058,9 @@ def _title(value: str) -> str:
 def inline_markdown(block, node_reader, *, table=False, header=False, resolve_image=None, origins=None) -> str:
     result = []
     active = None
+    active_inline_link = None
     label_parts = []
+    inline_link_parts = []
 
     def emit(value):
         result.append(value.replace("|", r"\|").replace("\n", "<br>") if table else value)
@@ -2071,6 +2073,21 @@ def inline_markdown(block, node_reader, *, table=False, header=False, resolve_im
         emit("[" + label + "]" + suffix)
         label_parts.clear()
 
+    def finish_inline_link():
+        href, title = active_inline_link
+        label = "".join(inline_link_parts)
+        emit("[" + label + "](" + _destination(href) + _title(title) + ")")
+        inline_link_parts.clear()
+
+    def wrap_marks(text_value: str, fmt: QTextCharFormat) -> str:
+        if fmt.fontStrikeOut():
+            text_value = "~~" + text_value + "~~"
+        if fmt.fontItalic():
+            text_value = "*" + text_value + "*"
+        if fmt.fontWeight() >= QFont.Weight.Bold and (not block.blockFormat().headingLevel() or fmt.property(EXPLICIT_STRONG)) and (not header or fmt.property(EXPLICIT_STRONG)):
+            text_value = "**" + text_value + "**"
+        return text_value
+
     iterator = block.begin()
     while not iterator.atEnd():
         fragment = iterator.fragment()
@@ -2081,9 +2098,17 @@ def inline_markdown(block, node_reader, *, table=False, header=False, resolve_im
         reference = fmt.property(LINK_REFERENCE) if fmt.isAnchor() else None
         if reference and reference[0] != block.document().rootFrame().frameFormat().property(REFERENCE_SCOPE):
             reference = None
+        inline_link = (
+            (fmt.anchorHref(), str(fmt.property(LINK_TITLE) or ""))
+            if (not reference and fmt.isAnchor() and fmt.anchorHref())
+            else None
+        )
         if active and reference != active:
             finish_reference()
+        if active_inline_link and (inline_link != active_inline_link or fmt.isImageFormat()):
+            finish_inline_link()
         active = reference
+        active_inline_link = None if fmt.isImageFormat() else inline_link
         node = node_reader(fmt)
         if node:
             value = "".join(node.markdown() for _ in object_positions(fragment))
@@ -2104,7 +2129,7 @@ def inline_markdown(block, node_reader, *, table=False, header=False, resolve_im
             runs = _BACKTICK_RE.findall(text)
             fence = "`" * (max(map(len, runs), default=0) + 1)
             padding = " " if text.startswith(("`", " ")) or text.endswith(("`", " ")) else ""
-            value = fence + padding + text + padding + fence
+            value = wrap_marks(fence + padding + text + padding + fence, fmt)
         else:
             value = _escape(text)
             value = value.replace("\u2028", "\n" if fmt.property(SOFTBREAK) else "  \n")
@@ -2113,22 +2138,21 @@ def inline_markdown(block, node_reader, *, table=False, header=False, resolve_im
             if stripped:
                 start = len(value) - len(value.lstrip())
                 before, after = value[:start], value[start + len(stripped):]
-                value = stripped
-                if fmt.fontStrikeOut():
-                    value = "~~" + value + "~~"
-                if fmt.fontItalic():
-                    value = "*" + value + "*"
-                if fmt.fontWeight() >= QFont.Weight.Bold and (not block.blockFormat().headingLevel() or fmt.property(EXPLICIT_STRONG)) and (not header or fmt.property(EXPLICIT_STRONG)):
-                    value = "**" + value + "**"
-                value = before + value + after
+                value = before + wrap_marks(stripped, fmt) + after
         if active:
             label_parts.append(value)
             continue
-        if fmt.isAnchor() and fmt.anchorHref():
-            value = "[" + value + "](" + _destination(fmt.anchorHref()) + _title(str(fmt.property(LINK_TITLE) or "")) + ")"
+        if active_inline_link:
+            inline_link_parts.append(value)
+            continue
+        if inline_link:
+            href, title = inline_link
+            value = "[" + value + "](" + _destination(href) + _title(title) + ")"
         emit(value)
     if active:
         finish_reference()
+    if active_inline_link:
+        finish_inline_link()
     return "".join(result)
 
 

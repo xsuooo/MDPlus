@@ -166,7 +166,9 @@ class FenceControls:
             if follow_cursor and self.first.position() <= cursor.position() < self.last.position() + self.last.length():
                 line = cursor.block().layout().lineForTextPosition(cursor.positionInBlock())
                 if line.isValid():
-                    x = round(line.cursorToX(cursor.positionInBlock())[0] - line.x())
+                    if line.x() != 0:
+                        line.setPosition(QPointF(0, line.y()))
+                    x = round(line.cursorToX(cursor.positionInBlock())[0])
                     place.offset = max(0, min(maximum, x, max(place.offset, x - text_width + 2)))
             while visible.isValid() and visible.position() <= min(self.last.position(), end):
                 text = visible.layout()

@@ -345,6 +345,14 @@ class WritingKeyTests(unittest.TestCase):
                 self.key(key, mods)
                 self.assertEqual(self.editor.markdown(), source)
 
+    def test_delete_at_column_zero_of_list_deletes_first_char_only(self):
+        self.load("- List item\n", "List item")
+        cur = self.editor.textCursor()
+        cur.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        self.editor.setTextCursor(cur)
+        self.key(Qt.Key.Key_Delete)
+        self.assertEqual(self.editor.markdown(), "- ist item\n")
+
 
 if __name__ == "__main__":
     unittest.main()

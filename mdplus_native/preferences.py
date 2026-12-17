@@ -472,6 +472,8 @@ class _WidthAdapter(QObject):
         self.rules = []
         if editor.objectName() == "nativeRichEditor":
             editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        if hasattr(editor, "blockCountChanged") and hasattr(editor, "line_number_width"):
+            editor.blockCountChanged.connect(self.update)
         editor.installEventFilter(self)
 
     def update(self):

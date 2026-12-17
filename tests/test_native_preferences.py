@@ -229,6 +229,27 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual(triggered, ["prev"])
         window.deleteLater()
 
+    def test_source_editor_gutter_expands_left_margin_when_line_count_grows(self):
+        from types import SimpleNamespace
+        from mdplus_native.editor import RichEditor
+        from mdplus_native.source_editor import SourceEditor
+
+        window = QMainWindow()
+        rich = RichEditor(window)
+        editor = SourceEditor(window)
+        window.setCentralWidget(editor)
+        window.resize(700, 400)
+        window.show()
+        apply_preferences(window, [SimpleNamespace(rich=rich, source=editor)], {"editor_width": "full", "zoom": 100})
+        APP.processEvents()
+        initial_gutter = editor.line_number_width()
+        editor.setPlainText("\n".join(f"line {i}" for i in range(1500)))
+        APP.processEvents()
+        grown_gutter = editor.line_number_width()
+        self.assertGreater(grown_gutter, initial_gutter)
+        self.assertGreaterEqual(editor.viewportMargins().left(), grown_gutter)
+        window.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

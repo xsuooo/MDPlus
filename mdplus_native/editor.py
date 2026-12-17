@@ -1693,9 +1693,13 @@ class RichEditor(WritingKeysMixin, EditingMixin, MediaMixin, QTextEdit):
         if target_index == len(bands) and downward:
             after_band = self.document().findBlock(bands[-1].lastPosition() + 1)
             lazy_id = after_band.blockFormat().property(semantic.TABLE_LAZY_PLACEHOLDER) if after_band.isValid() else None
-            if lazy_id and self.materialize_lazy_band(lazy_id, max_bands=2):
-                bands, band_index = semantic.table_bands(self.document(), table)
-                target_index = band_index + 1
+            if lazy_id:
+                materialized = self.materialize_lazy_band(lazy_id, max_bands=2)
+                if not materialized:
+                    materialized = self.materialize_all_tables()
+                if materialized:
+                    bands, band_index = semantic.table_bands(self.document(), table)
+                    target_index = band_index + 1
         if not (0 <= target_index < len(bands)):
             return False
         target_band = bands[target_index]

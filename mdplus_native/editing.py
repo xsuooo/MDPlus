@@ -564,6 +564,12 @@ class WritingTools:
             return
         trigger = editor.slash_trigger()
         if trigger:
+            cursor = editor.textCursor()
+            current_key = (cursor.blockNumber(), cursor.block().text())
+            if getattr(self, "_dismissed_slash", None) == current_key:
+                self.slash.hide()
+                return
+            self._dismissed_slash = None
             query = trigger["query"]
             if self.query != query:
                 self.slash.clear()
@@ -579,6 +585,7 @@ class WritingTools:
                 self.slash.show()
                 self.slash.raise_()
                 return
+        self._dismissed_slash = None
         self.query = None
         self.slash.hide()
 
@@ -593,6 +600,8 @@ class WritingTools:
             if item:
                 self.editor.execute_slash(item.data(Qt.ItemDataRole.UserRole))
         elif event.key() == Qt.Key.Key_Escape:
+            cursor = self.editor.textCursor()
+            self._dismissed_slash = (cursor.blockNumber(), cursor.block().text())
             self.slash.hide()
         else:
             return False

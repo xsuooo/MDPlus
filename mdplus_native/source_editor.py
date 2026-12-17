@@ -146,6 +146,9 @@ class SourceEditor(QPlainTextEdit):
         cr = self.contentsRect()
         margins = self.viewportMargins()
         w = self.line_number_width()
+        if w > margins.left():
+            self.setViewportMargins(w, margins.top(), margins.right(), margins.bottom())
+            margins = self.viewportMargins()
         x = max(cr.left(), cr.left() + margins.left() - w)
         self._line_numbers.setGeometry(QRect(x, cr.top(), w, cr.height()))
         self._line_numbers.update()
